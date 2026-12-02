@@ -29,6 +29,7 @@ mod live;
 mod lti;
 mod media;
 mod notice;
+mod path;
 mod payments;
 mod quiz;
 mod reports;
@@ -68,6 +69,7 @@ pub fn register(hooks: &mut HookRegistry) {
         .register("LmsChapter", Arc::new(catalog::ChapterHook))
         .register("LmsLesson", Arc::new(catalog::LessonHook))
         .register("LmsLearningPath", Arc::new(catalog::PathHook))
+        .register("LmsPathProgress", Arc::new(path::ProgressHook))
         .register("LmsCohort", Arc::new(cohort::CohortHook))
         .register("LmsEnrollmentRule", Arc::new(rules::RuleHook))
         .register("LmsProgramme", Arc::new(rules::ProgrammeHook))
@@ -129,6 +131,7 @@ pub async fn maintenance_at(k: &Kernel, tenant: Uuid, at: chrono::DateTime<chron
         ("session reminders", cohort::send_reminders(k, &ctx).await),
         ("live attendance", live::close_ended(k, &ctx).await),
         ("completions", enrollment::complete_ready(k, &ctx).await),
+        ("learning paths", path::advance_paths(k, &ctx).await),
         ("due reminders", enrollment::send_due_reminders(k, &ctx, at).await),
         ("expired certificates", certificate::expire_all(k, &ctx, at).await),
         ("recertification", enrollment::recertify(k, &ctx, at).await),

@@ -4165,3 +4165,141 @@ async fn announcements() {
         "her address is gone"
     );
 }
+
+// ───────────────────────────── lms-7: learning paths ─────────────────────────────
+
+/// A learner's enrolment in a course (the latest), if any.
+async fn enrolment_in(t: &T, course: Uuid, email: &str) -> Option<Doc> {
+    let mut rows = t.list(&t.admin, "LmsEnrollment", json!({"course": course.to_string(), "learner": email})).await.unwrap();
+    rows.pop()
+}
+
+#[test]
+fn learning_paths_in_order() {
+    run(learning_paths());
+}
+
+async fn learning_paths() {
+    let t = boot("paths", vec![], &[], |_| {}).await;
+    let teacher = t.user("teacher@paths.test", "Tara Teacher", "Instructor").await;
+    let ben = t.user("ben@paths.test", "Ben Lee", "Learner").await;
+    let chen = t.user("chen@paths.test", "Chen Wu", "Learner").await;
+    let dee = t.user("dee@paths.test", "Dee Dee", "Learner").await;
+    let eli = t.user("eli@paths.test", "Eli Ray", "Learner").await;
+    let (a, a_lessons) = course_of(&t, &teacher, "Step A", 1, json!({})).await;
+    let (b, b_lessons) = course_of(&t, &teacher, "Step B", 1, json!({})).await;
+    let (c, c_lessons) = course_of(&t, &teacher, "Step C", 1, json!({})).await;
+    let path = uid(&t
+        .insert(&teacher, "LmsLearningPath", json!({"title": "Track", "status": "Published", "ordered": true, "courses": [{"course": a}, {"course": b}, {"course": c}]}))
+        .await);
+
+    // 1. In order: the first course only; the rest are locked.
+    let joined = t.act(&ben, "LmsLearningPath", path, "join", json!({})).await;
+    assert_eq!(joined["enrolled"].as_array().unwrap().len(), 1, "{joined}");
+    assert_eq!(joined["enrolled"][0]["course_title"], json!("Step A"));
+    assert_eq!(joined["locked"].as_array().unwrap().len(), 2);
+    assert_eq!(joined["status"], json!("Active"));
+    assert!(enrolment_in(&t, b, "ben@paths.test").await.is_none() && enrolment_in(&t, c, "ben@paths.test").await.is_none());
+
+    // 6. Joining again is one record and answers the same; two joins at once make one too.
+    let again = t.act(&ben, "LmsLearningPath", path, "join", json!({})).await;
+    assert_eq!(again["progress"], joined["progress"]);
+    assert_eq!((again["enrolled"].as_array().unwrap().len(), again["already_enrolled"].as_array().unwrap().len()), (0, 1));
+    let join_chen = || {
+        let (k, ctx) = (t.k.clone(), chen.clone());
+        async move { k.run_action(&ctx, "LmsLearningPath", path, "join", json!({})).await }
+    };
+    let round = race(4, join_chen).await;
+    assert!(round.iter().all(|r| r.is_ok()), "{round:?}");
+    assert_eq!(t.count("select count(*) from e_lms_path_progress where tenant_id = $1 and path = $2 and $3 = $3", path, "").await, 2);
+    assert_eq!(t.count("select count(*) from e_lms_enrollment where tenant_id = $1 and course = $2 and learner = $3", a, "chen@paths.test").await, 1);
+
+    // The page shows each course and why one is locked.
+    let page = t.page(Some(&ben), &format!("paths/{path}")).await;
+    let states: Vec<_> = page["courses"].as_array().unwrap().iter().map(|c| c["state"].as_str().unwrap().to_string()).collect();
+    assert_eq!(states, ["In progress", "Locked", "Locked"]);
+    assert_eq!(page["courses"][1]["reason"], json!("complete Step A first"));
+    assert_eq!(page["progress"]["status"], json!("Active"));
+    assert!(t.page(Some(&dee), &format!("paths/{path}")).await["progress"].is_null());
+
+    // 2. Completing a course opens the next in the same transaction; the path stays Active.
+    let ea = uid(&enrolment_in(&t, a, "ben@paths.test").await.unwrap());
+    finish(&t, &ben, ea, &a_lessons).await;
+    let eb = enrolment_in(&t, b, "ben@paths.test").await.expect("the next course is open");
+    assert!(enrolment_in(&t, c, "ben@paths.test").await.is_none());
+    let progress = t.get("LmsPathProgress", vid(&joined["progress"])).await;
+    assert_eq!(progress["status"], json!("Active"));
+    assert_eq!(t.page(Some(&ben), &format!("paths/{path}")).await["courses"][0]["state"], json!("Completed"));
+
+    // 3. The last course completes the path once, and the learner is told once.
+    finish(&t, &ben, uid(&eb), &b_lessons).await;
+    let ec = uid(&enrolment_in(&t, c, "ben@paths.test").await.unwrap());
+    finish(&t, &ben, ec, &c_lessons).await;
+    let progress = t.get("LmsPathProgress", vid(&joined["progress"])).await;
+    assert_eq!(progress["status"], json!("Completed"));
+    assert!(progress["completed_at"].is_string());
+    drain(&t.k).await;
+    assert_eq!(t.notes(&ben, "Path completed: Track").await, 1);
+    ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    drain(&t.k).await;
+    assert_eq!(t.notes(&ben, "Path completed: Track").await, 1, "told once");
+    assert_eq!(t.page(Some(&ben), &format!("paths/{path}")).await["progress"]["status"], json!("Completed"));
+
+    // Nobody types the record in.
+    assert!(t.try_insert(&teacher, "LmsPathProgress", json!({"path": path.to_string(), "learner": "dee@paths.test"})).await.is_err());
+    assert!(t.try_insert(&t.admin, "LmsPathProgress", json!({"path": path.to_string(), "learner": "dee@paths.test"})).await.is_err());
+
+    // 4. A path not in order enrols in everything, as before.
+    let flat = uid(&t.insert(&teacher, "LmsLearningPath", json!({"title": "Flat", "status": "Published", "courses": [{"course": a}, {"course": b}, {"course": c}]})).await);
+    let joined = t.act(&dee, "LmsLearningPath", flat, "join", json!({})).await;
+    assert_eq!((joined["enrolled"].as_array().unwrap().len(), joined["locked"].as_array().unwrap().len(), joined["skipped"].as_array().unwrap().len()), (3, 0, 0));
+
+    // 5. A refused course is retried when it may be, and the rules are never jumped.
+    let (x, x_lessons) = course_of(&t, &teacher, "Step X", 1, json!({})).await;
+    let (d1, d1_lessons) = course_of(&t, &teacher, "Step D1", 1, json!({})).await;
+    let (d2, _) = course_of(&t, &teacher, "Step D2", 1, json!({"prerequisites": [{"course": x}]})).await;
+    let (d3, _) = course_of(&t, &teacher, "Step D3", 1, json!({"self_enrollment": false})).await;
+    let strict = uid(&t
+        .insert(&teacher, "LmsLearningPath", json!({"title": "Strict", "status": "Published", "ordered": true, "courses": [{"course": d1}, {"course": d2}, {"course": d3}]}))
+        .await);
+    t.act(&eli, "LmsLearningPath", strict, "join", json!({})).await;
+    finish(&t, &eli, uid(&enrolment_in(&t, d1, "eli@paths.test").await.unwrap()), &d1_lessons).await;
+    assert!(enrolment_in(&t, d2, "eli@paths.test").await.is_none(), "the prerequisite is not met");
+    let page = t.page(Some(&eli), &format!("paths/{strict}")).await;
+    assert_eq!(page["courses"][1]["state"], json!("Locked"));
+    assert!(page["courses"][1]["reason"].as_str().unwrap().contains("Step X"), "{page}");
+    t.insert(&eli, "LmsEnrollment", json!({"course": x})).await;
+    finish(&t, &eli, uid(&enrolment_in(&t, x, "eli@paths.test").await.unwrap()), &x_lessons).await;
+    ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    let e2 = enrolment_in(&t, d2, "eli@paths.test").await.expect("the upkeep enrols once the prerequisite is met");
+    assert_eq!(t.page(Some(&eli), &format!("paths/{strict}")).await["courses"][2]["state"], json!("Locked"));
+    // The third course is by invitation: finishing the second does not enrol the learner in it.
+    finish(&t, &eli, uid(&e2), &[t.list(&t.admin, "LmsLesson", json!({"course": d2.to_string()})).await.unwrap().remove(0)["id"].as_str().unwrap().parse().unwrap()]).await;
+    ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert!(enrolment_in(&t, d3, "eli@paths.test").await.is_none(), "a path never enrols past a course's own rules");
+    let eli_progress = t.list(&t.admin, "LmsPathProgress", json!({"learner": "eli@paths.test"})).await.unwrap().remove(0);
+    assert_eq!(eli_progress["status"], json!("Active"));
+
+    // 7. The rules of self-enrolment did not move.
+    let draft = uid(&t.insert(&teacher, "LmsCourse", json!({"title": "Draft one", "instructors": [{"instructor": teacher.email}]})).await);
+    assert!(err(t.try_insert(&ben, "LmsEnrollment", json!({"course": draft})).await).to_string().contains("not open for enrolment"));
+    assert!(err(t.try_insert(&ben, "LmsEnrollment", json!({"course": d3})).await).to_string().contains("by invitation"));
+    assert!(field_error(t.try_insert(&ben, "LmsEnrollment", json!({"course": d2})).await, "course").contains("Step X"));
+
+    // 8. People already on a path (before progress existed) get their record from the upkeep, as people who did not join.
+    let mut tx = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    sqlx::query("delete from e_lms_path_progress where tenant_id = $1 and path = $2 and learner = 'dee@paths.test'").bind(t.tenant).bind(flat).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    let before = t.count("select count(*) from e_lms_path_progress where tenant_id = $1 and path = $2 and $3 = $3", flat, "").await;
+    ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert_eq!(t.count("select count(*) from e_lms_path_progress where tenant_id = $1 and path = $2 and $3 = $3", flat, "").await, before + 1);
+    let made = t.list(&t.admin, "LmsPathProgress", json!({"path": flat.to_string(), "learner": "dee@paths.test"})).await.unwrap().remove(0);
+    assert!(made["joined_at"].is_null() && made["status"] == json!("Active"), "{made:?}");
+
+    // 9. Erasing a learner reaches their progress.
+    t.k.erase_personal_data(&t.admin, "ben@paths.test", "his request").await.expect("erasure");
+    assert_eq!(
+        t.count("select count(*) from e_lms_path_progress x where x.tenant_id = $1 and x.path = $2 and x::text ilike '%' || $3 || '%'", path, "ben@paths.test").await,
+        0
+    );
+}

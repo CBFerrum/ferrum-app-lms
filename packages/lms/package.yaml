@@ -9,7 +9,7 @@ modules:
     label: Learn
     icon: graduation-cap
     order: 55
-    items: [LmsCourse, LmsChapter, LmsLesson, LmsQuiz, LmsQuestion, LmsQuestionCategory, LmsRubric, LmsAssignment, LmsLearningPath, LmsCohort, LmsEnrollment, LmsLessonProgress, LmsPackageProgress,
+    items: [LmsCourse, LmsChapter, LmsLesson, LmsQuiz, LmsQuestion, LmsQuestionCategory, LmsRubric, LmsAssignment, LmsLearningPath, LmsPathProgress, LmsCohort, LmsEnrollment, LmsLessonProgress, LmsPackageProgress,
             LmsQuizAttempt, LmsAssignmentSubmission, LmsCertificate, LmsCategory, LmsLtiTool, LmsSettings, LmsEnrollmentRule, LmsProgramme, LmsGradeItem, LmsGradeEntry, LmsGradingScale, LmsPost, LmsAnnouncement,
             report:lms_course_completion, report:lms_quiz_scores, report:lms_learner_progress, report:lms_overdue_assignments, report:lms_training_status, report:lms_programme_status, report:lms_team_training]
 
@@ -31,6 +31,7 @@ roles:
       - {entity: LmsRubric, read: true, write: true, create: true, delete: true, export: true}
       - {entity: LmsAssignment, read: true, write: true, create: true, delete: true, export: true}
       - {entity: LmsLearningPath, read: true, write: true, create: true, delete: true}
+      - {entity: LmsPathProgress, read: true, delete: true, export: true}
       - {entity: LmsCohort, read: true, write: true, create: true, delete: true, export: true}
       - {entity: LmsEnrollment, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: LmsLessonProgress, read: true, export: true}
@@ -60,6 +61,7 @@ roles:
       - {entity: LmsAssignment, read: true, write: true, create: true, delete: true}
       - {entity: LmsLearningPath, read: true, create: true}
       - {entity: LmsLearningPath, write: true, delete: true, if_owner: true}
+      - {entity: LmsPathProgress, read: true}
       - {entity: LmsCohort, read: true, write: true, create: true, delete: true}
       - {entity: LmsEnrollment, read: true, write: true, create: true, export: true}
       - {entity: LmsLessonProgress, read: true, export: true}
@@ -78,6 +80,7 @@ roles:
       - {entity: LmsCategory, read: true}
       - {entity: LmsCourse, read: true}
       - {entity: LmsLearningPath, read: true}
+      - {entity: LmsPathProgress, read: true, if_owner: true}
       - {entity: LmsEnrollment, read: true, create: true, if_owner: true}
       - {entity: LmsLessonProgress, read: true, if_owner: true}
       - {entity: LmsPackageProgress, read: true, if_owner: true}
@@ -95,6 +98,7 @@ roles:
       - {entity: LmsCategory, read: true}
       - {entity: LmsCourse, read: true, where: {status: [Published, Archived], visibility: Public}}
       - {entity: LmsLearningPath, read: true, where: {status: Published}}
+      - {entity: LmsPathProgress, read: true, if_owner: true}
       - {entity: LmsEnrollment, read: true, create: true, if_owner: true}
       - {entity: LmsLessonProgress, read: true, if_owner: true}
       - {entity: LmsPackageProgress, read: true, if_owner: true}
@@ -120,7 +124,18 @@ personal_data:
   - {entity: LmsPost, match: reported_by, erase: [reported_by]}
   - {entity: LmsPost, match: removed_by, erase: [removed_by]}
   - {entity: LmsAnnouncement, match: author, erase: [author, author_name]}
+  - {entity: LmsPathProgress, match: learner, erase: [learner, learner_name]}
 messages:
+  - key: lms.path_completed
+    label: You completed a learning path
+    entity: LmsPathProgress
+    category: operational
+    channels: [inapp, email]
+    values: []
+    languages:
+      en:
+        email: {subject: "Path completed: {{ doc.path_title }}", body: "<p>You completed every course of {{ doc.path_title }}.</p>"}
+        inapp: {title: "Path completed: {{ doc.path_title }}", text: "You completed every course of the path"}
   - key: lms.course_announcement
     label: An announcement in a course you take
     entity: LmsAnnouncement

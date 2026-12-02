@@ -238,23 +238,45 @@ async fn check_new(k: &Kernel, ctx: &Ctx, tx: &mut Tx, doc: &Doc) -> Result<()> 
         _ if author => {}
         _ => return Err(Error::invalid("the course is not open for enrolment yet")),
     }
-    if !author {
-        if ctx.outside && s(&course, "visibility") != Some("Public") {
-            return Err(Error::invalid("this course is for the workspace's own people"));
-        }
-        if !b(&course, "self_enrollment") {
-            return Err(Error::invalid("enrolment in this course is by invitation: ask an instructor"));
-        }
-        let missing = missing_prerequisites(ctx, tx, &course, learner).await?;
-        if !missing.is_empty() {
-            return Err(Error::field("course", format!("complete these courses first: {}", missing.join(", "))));
-        }
-        crate::payments::check_paid(ctx, tx, &course, learner).await?;
+    if !author && let Some(refusal) = self_enrol_blocker(ctx, tx, &course, learner).await? {
+        return Err(refusal);
     }
     if let Some(cohort) = id(doc, "cohort") {
         check_cohort(ctx, tx, &course, cohort, None, author).await?;
     }
     Ok(())
+}
+
+/// What keeps `learner` from enrolling themselves in `course`, as the error a refused enrolment raises: the course is
+/// not open, is for the workspace's own people, is by invitation, has prerequisites unmet or is paid and not paid for.
+/// The rules of a self-enrolment, one copy for a person's own enrolment (`check_new`) and for a learning path that
+/// enrols someone as the system (`catalog::advance`), whoever triggered it.
+pub async fn self_enrol_blocker(ctx: &Ctx, tx: &mut Tx, course: &Doc, learner: &str) -> Result<Option<Error>> {
+    match s(course, "status") {
+        Some("Archived") => return Ok(Some(Error::invalid("the course is archived and takes no new enrolments"))),
+        Some("Published") => {}
+        _ => return Ok(Some(Error::invalid("the course is not open for enrolment yet"))),
+    }
+    let kind: Option<String> = sqlx::query_scalar("select kind from app_user where tenant_id = $1 and lower(email::text) = lower($2) and is_active")
+        .bind(ctx.tenant)
+        .bind(learner.trim())
+        .fetch_optional(&mut **tx)
+        .await?;
+    if kind.as_deref() != Some("member") && s(course, "visibility") != Some("Public") {
+        return Ok(Some(Error::invalid("this course is for the workspace's own people")));
+    }
+    if !b(course, "self_enrollment") {
+        return Ok(Some(Error::invalid("enrolment in this course is by invitation: ask an instructor")));
+    }
+    let missing = missing_prerequisites(ctx, tx, course, learner).await?;
+    if !missing.is_empty() {
+        return Ok(Some(Error::field("course", format!("complete these courses first: {}", missing.join(", ")))));
+    }
+    match crate::payments::check_paid(ctx, tx, course, learner).await {
+        Ok(()) => Ok(None),
+        Err(e @ Error::Validation(_)) => Ok(Some(e)),
+        Err(e) => Err(e),
+    }
 }
 
 /// Titles of the course's prerequisites the learner has not completed.
@@ -372,7 +394,7 @@ pub async fn try_enroll_with(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: Uuid, l
     }
 }
 
-fn reason(e: &Error) -> String {
+pub(crate) fn reason(e: &Error) -> String {
     match e {
         Error::Validation(fields) => fields.iter().map(|f| format!("{}: {}", f.field, f.message)).collect::<Vec<_>>().join("; "),
         other => other.to_string(),
@@ -535,6 +557,7 @@ pub async fn refresh(k: &Kernel, ctx: &Ctx, tx: &mut Tx, e: &Doc, touched: Optio
         values.insert("certificate".into(), c.get("id").cloned().unwrap_or(Value::Null));
     }
     let updated = k.update_tx(&elevated(ctx), tx, "LmsEnrollment", me, values, None).await?;
+    crate::path::advance_for(k, ctx, tx, s(e, "learner").unwrap_or_default(), course_id).await?;
     hr_training_record(k, ctx, tx, s(e, "learner").unwrap_or_default(), &course, cert.as_ref()).await?;
     let title = s(&course, "title").unwrap_or_default();
     let n = match &cert {

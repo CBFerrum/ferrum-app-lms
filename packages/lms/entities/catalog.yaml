@@ -197,16 +197,43 @@
   kind: master
   module: learn
   title_field: title
-  description: "Courses to take in order. Joining a published path enrols the learner in each of its courses they may enrol in."
+  description: "Courses to take, in order when Take in Order is ticked. Joining a published path enrols the learner in the courses they may enrol in; the rest open as they complete courses."
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: status, type: select, options: [Draft, Published, Archived], required: true, default: Draft, in_list: true, in_filter: true}
     - {name: summary, type: text, max_length: 500}
     - {name: description, type: markdown, max_length: 100000}
+    - {name: ordered, type: check, label: Take in Order, description: "Each course opens when the one before it is completed. Unticked: joining enrols in every course at once"}
     - {name: courses, type: table, of: LmsLearningPathCourse, required: true}
   actions:
-    - {name: join, label: Join Path, permission: read, condition: "doc.status == 'Published'"}
+    - name: join
+      label: Join Path
+      permission: read
+      condition: "doc.status == 'Published'"
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {progress: {type: string, format: uuid}, status: {type: string}, enrolled: {type: array}, already_enrolled: {type: array}, skipped: {type: array}, locked: {type: array}}}
+        completion: "The caller has joined the path once and is enrolled in each course of it they may enrol in now: all of them, or the first not completed when the path is in order. Joining again changes nothing and answers the same"
   list: {columns: [title, status], sort: title asc}
+
+- name: LmsPathProgress
+  label: Path Progress
+  label_plural: Path Progress
+  kind: master
+  module: learn
+  title_field: path_title
+  owner_fields: [learner]
+  unique: [[path, learner]]
+  description: "A learner who joined a learning path: Active until every course of the path is completed. Written by Learn."
+  fields:
+    - {name: path, type: link, to: LmsLearningPath, required: true, read_only: true, in_list: true, in_filter: true, on_delete: cascade}
+    - {name: path_title, type: data, fetch_from: path.title, read_only: true, in_list: true}
+    - {name: learner, type: email, required: true, read_only: true, in_list: true, in_filter: true}
+    - {name: learner_name, type: data, read_only: true, in_list: true}
+    - {name: status, type: select, options: [Active, Completed], default: Active, read_only: true, in_list: true, in_filter: true}
+    - {name: joined_at, type: datetime, read_only: true}
+    - {name: completed_at, type: datetime, read_only: true, in_list: true}
+  list: {columns: [path_title, learner_name, status, completed_at], sort: created_at desc}
 
 - name: LmsCohortInstructor
   label: Cohort Instructor
