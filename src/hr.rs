@@ -5,7 +5,7 @@
 use crate::util::{self, cut, doc_id, s};
 use ferrum_kernel::capability::Invocation;
 use ferrum_kernel::{Ctx, Doc, Error, Kernel, Result, Tx};
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 pub(crate) const PACKAGE: &str = "lms_hr";
@@ -60,6 +60,7 @@ async fn record_in_hr(k: &Kernel, ctx: &Ctx, tx: &mut Tx, enrollment: &Doc, cour
         params["valid_until"] = until.clone();
     }
     let done = k.call_tx(&handle, ctx, tx, &Invocation::new(RECORD_TRAINING, json!({"id": employee, "params": params})).key(format!("training:{me}"))).await?;
-    tracing::debug!(enrollment = %me, created = %done.result.get("created").unwrap_or(&Value::Null), "the completed course is on the employee's training record");
+    let created = done.result["created"].to_string();
+    tracing::debug!(enrollment = %me, created = %created, "the completed course is on the employee's training record");
     Ok(())
 }
