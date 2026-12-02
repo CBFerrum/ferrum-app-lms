@@ -693,5 +693,16 @@
   "Announcements": "الإعلانات",
   "Everyone enrolled is told. Markdown works.": "يُبلَّغ كل المسجّلين. يعمل Markdown.",
   "Send": "أرسل",
-  "Sent to {told} learners": "أُرسل إلى {told} متعلمًا"
+  "Sent to {told} learners": "أُرسل إلى {told} متعلمًا",
+  "Back to the catalog": "العودة إلى الفهرس",
+  "Could not load the learning path": "تعذر تحميل مسار التعلم",
+  "Courses of the path": "دورات المسار",
+  "Each course opens when the one before it is completed.": "تُفتح كل دورة عند إكمال الدورة التي قبلها.",
+  "Go to the catalog": "الانتقال إلى الفهرس",
+  "Loading the learning path": "جارٍ تحميل مسار التعلم",
+  "Locked": "مقفلة",
+  "Path completed": "اكتمل المسار",
+  "This learning path is not available": "مسار التعلم هذا غير متاح",
+  "You are on this path": "أنت على هذا المسار",
+  "You could not be enrolled in:": "تعذر تسجيلك في:"
 }

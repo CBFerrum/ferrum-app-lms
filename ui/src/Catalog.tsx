@@ -4,7 +4,7 @@
 
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
+import { Link, useNavigate, useSearchParams } from "react-router";
 import { errorMessage, t, isolate } from "@ferrum/client";
 import { Alert, Badge, Button, confirmDialog, Icon, StatePanel, PageLoading, toast, useDebounced, useLiveEntity, useShellTitle } from "@ferrum/kit";
 import { Failed } from "./states";
@@ -18,6 +18,7 @@ import type { Path } from "./types";
 export function Catalog() {
   useShellTitle(t("Catalog"));
   const qc = useQueryClient();
+  const navigate = useNavigate();
   const [sp, setSp] = useSearchParams();
   const f = filtersFrom(sp);
   const set = (patch: Partial<Filters>) => setSp(paramsFor({ ...f, ...patch }), { replace: true });
@@ -63,6 +64,7 @@ export function Catalog() {
       setSkipped(r.skipped.map((s) => `${s.course_title}: ${s.reason}`));
       toast(r.enrolled.length ? t("Enrolled in {value}", { value: (r.enrolled.length === 1 ? t("1 course") : t("{n} courses", { n: r.enrolled.length })) }) : t("You are already in the courses you can take"));
       void qc.invalidateQueries({ queryKey: ["lms"] });
+      if (!r.skipped.length) void navigate(paths.path(p.id));
     } catch (e) {
       toast(errorMessage(e), "error");
     }
@@ -132,7 +134,9 @@ export function Catalog() {
             {bundles.map((p) => (
               <li key={p.id} className="lms-line">
                 <div className="lms-line-main">
-                  <strong>{isolate(p.title)}</strong>
+                  <Link to={paths.path(p.id)}>
+                    <strong>{isolate(p.title)}</strong>
+                  </Link>
                   <span className="faint">
                     {isolate((p.courses === 1 ? t("1 course") : t("{n} courses", { n: p.courses })))}
                     {p.summary ? ` · ${p.summary}` : ""}

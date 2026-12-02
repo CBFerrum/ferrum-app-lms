@@ -33,6 +33,7 @@ export const paths = {
   home: "/",
   catalog: "/catalog",
   course: (slug: string) => `/course/${seg(slug)}`,
+  path: (id: string) => `/path/${seg(id)}`,
   grades: (slug: string) => `/course/${seg(slug)}/grades`,
   discussion: (slug: string) => `/course/${seg(slug)}/discussion`,
   thread: (slug: string, thread: string) => `/course/${seg(slug)}/discussion/${seg(thread)}`,

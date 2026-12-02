@@ -17,6 +17,7 @@ import { DueMarks } from "./Due";
 import { LivePanel } from "./Live";
 import { previewText } from "./Record";
 import { Home } from "./Home";
+import { PathRoute } from "./Path";
 import { PlayerRoute } from "./Player";
 import { PublicCatalog, PublicCertificate, PublicCourse, PublicLesson } from "./Public";
 import { docKey, type LessonDoc, LessonEditor } from "./LessonEditor";
@@ -25,7 +26,7 @@ import { MyGradesRoute, NotEnrolled } from "./Grades";
 import { Grading } from "./Grading";
 import { DiscussionRoute, LessonThreads, OutsideCourse, Reported, ThreadRoute } from "./Discussion";
 import { Teaching } from "./Teaching";
-import type { ReviewedAttempt, WaitingAttempt, Post, ThreadList, ThreadPage, GradeBook, LiveSession, EnrolmentDue, Attempt, AttemptAnswer, AssignmentState, CoursePage, Dashboard, LessonView, OutlineChapter, QuizState, Roster } from "./types";
+import type { PathPage, ReviewedAttempt, WaitingAttempt, Post, ThreadList, ThreadPage, GradeBook, LiveSession, EnrolmentDue, Attempt, AttemptAnswer, AssignmentState, CoursePage, Dashboard, LessonView, OutlineChapter, QuizState, Roster } from "./types";
 
 const draw = (path: string, route: string, element: React.ReactElement, fill: (qc: QueryClient) => void) => {
   const qc = new QueryClient();
@@ -882,5 +883,34 @@ describe("announcements", () => {
 
   it("a_course_page_shows_none_to_a_visitor", () => {
     expect(page(course({ my_enrollment: undefined }))).not.toContain("Lab moved");
+  });
+});
+
+describe("learning paths", () => {
+  const page = (over: Partial<PathPage> = {}): PathPage => ({
+    path: { id: "p1", title: "Rustacean", summary: "From basics to advanced", description: "Take these in order.", ordered: true },
+    progress: { id: "g1", status: "Active", completed_at: null },
+    courses: [
+      { course: "c1", slug: "basics", title: "Rust Basics", state: "Completed", reason: null },
+      { course: "c2", slug: "advanced", title: "Advanced Rust", state: "Locked", reason: "complete Rust Basics first" },
+    ],
+    ...over,
+  });
+  const show = (p: PathPage) => draw("/path/p1", "/path/:id", <PathRoute />, (qc) => qc.setQueryData(keys.path("p1"), p));
+
+  it("a_path_page_shows_each_course_and_why_one_is_locked", () => {
+    const html = show(page());
+    expect(html).toContain("Rustacean");
+    expect(html).toContain("Completed");
+    expect(html).toContain("Locked");
+    expect(html).toContain("complete Rust Basics first");
+    expect(html).toContain('href="/course/basics"');
+    expect(html).toContain("You are on this path");
+    expect(html).not.toContain("Join path");
+  });
+
+  it("a_path_not_joined_offers_to_join_and_a_completed_one_says_so", () => {
+    expect(show(page({ progress: null }))).toContain("Join path");
+    expect(show(page({ progress: { id: "g1", status: "Completed", completed_at: "2026-11-02T10:00:00.000Z" } }))).toContain("Path completed");
   });
 });

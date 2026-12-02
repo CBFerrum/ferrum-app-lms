@@ -142,6 +142,21 @@ export interface Path {
   courses: number;
 }
 
+/** A course on a path page: the server's state and, for a locked one, why. */
+export interface PathCourse {
+  course: string;
+  slug: string | null;
+  title: string;
+  state: "Completed" | "In progress" | "Open" | "Locked";
+  reason: string | null;
+}
+
+export interface PathPage {
+  path: { id: string; title: string; summary: string | null; description: string | null; ordered: boolean };
+  progress: { id: string; status: "Active" | "Completed"; completed_at: string | null } | null;
+  courses: PathCourse[];
+}
+
 export interface CatalogPage {
   courses: Card[];
   next_cursor: string | null;

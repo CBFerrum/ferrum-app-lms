@@ -212,7 +212,9 @@ export function Home() {
                 {data.learning_paths.map((p) => (
                   <li key={p.id} className="lms-line">
                     <div className="lms-line-main">
-                      <strong>{isolate(p.title)}</strong>
+                      <Link to={paths.path(p.id)}>
+                        <strong>{isolate(p.title)}</strong>
+                      </Link>
                       <span className="faint">
                         {t("{completed} of {value} completed", { completed: p.completed, value: (p.courses === 1 ? t("1 course") : t("{n} courses", { n: p.courses })) })}
                       </span>

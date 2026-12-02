@@ -693,5 +693,16 @@
   "Announcements": "घोषणाएँ",
   "Everyone enrolled is told. Markdown works.": "सभी नामांकित लोगों को बताया जाएगा। Markdown काम करता है।",
   "Send": "भेजें",
-  "Sent to {told} learners": "{told} शिक्षार्थियों को भेजा गया"
+  "Sent to {told} learners": "{told} शिक्षार्थियों को भेजा गया",
+  "Back to the catalog": "सूची पर वापस जाएँ",
+  "Could not load the learning path": "लर्निंग पाथ लोड नहीं हो सका",
+  "Courses of the path": "पाथ के पाठ्यक्रम",
+  "Each course opens when the one before it is completed.": "हर पाठ्यक्रम पिछले के पूरा होने पर खुलता है।",
+  "Go to the catalog": "सूची पर जाएँ",
+  "Loading the learning path": "लर्निंग पाथ लोड हो रहा है",
+  "Locked": "बंद",
+  "Path completed": "पाथ पूरा हुआ",
+  "This learning path is not available": "यह लर्निंग पाथ उपलब्ध नहीं है",
+  "You are on this path": "आप इस पाथ पर हैं",
+  "You could not be enrolled in:": "आपको इनमें नामांकित नहीं किया जा सका:"
 }

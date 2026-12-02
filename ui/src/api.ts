@@ -17,6 +17,7 @@ import type {
   EnrolmentDue,
   GradeBook,
   Announcement,
+  PathPage,
   Post,
   ReviewedAttempt,
   RubricDef,
@@ -68,6 +69,7 @@ export const keys = {
   reported: (course: string) => ["lms", "reported", course] as const,
   waiting: ["lms", "waiting"] as const,
   announcements: (slug: string) => ["lms", "announcements", slug] as const,
+  path: (id: string) => ["lms", "path", id] as const,
   rubric: (id: string) => ["lms", "rubric", id] as const,
 };
 
@@ -91,7 +93,8 @@ export const withdraw = (enrollment: string) => act("LmsEnrollment", enrollment,
 export const buy = (course: string) => act<{ purchase: Purchase }>("LmsCourse", course, "buy");
 export const reactivate = (enrollment: string) => act("LmsEnrollment", enrollment, "reactivate");
 export const joinPath = (path: string) =>
-  act<{ enrolled: unknown[]; already_enrolled: unknown[]; skipped: { course_title: string; reason: string }[] }>("LmsLearningPath", path, "join");
+  act<{ progress: string; status: string; enrolled: unknown[]; already_enrolled: unknown[]; skipped: { course_title: string; reason: string }[]; locked: unknown[] }>("LmsLearningPath", path, "join");
+export const getPath = (id: string) => api.get<PathPage>(app(`paths/${seg(id)}`));
 
 export const completeLesson = (enrollment: string, lesson: string) => act<CompletionSummary>("LmsEnrollment", enrollment, "complete_lesson", { lesson });
 
