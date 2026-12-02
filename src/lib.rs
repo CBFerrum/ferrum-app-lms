@@ -38,7 +38,9 @@ pub mod scorm;
 mod signup;
 mod site;
 mod util;
+mod venue;
 mod video;
+mod waitlist;
 pub mod xapi;
 
 use ferrum_domain::reports::ReportSource;
@@ -70,6 +72,8 @@ pub fn register(hooks: &mut HookRegistry) {
         .register("LmsLesson", Arc::new(catalog::LessonHook))
         .register("LmsLearningPath", Arc::new(catalog::PathHook))
         .register("LmsPathProgress", Arc::new(path::ProgressHook))
+        .register("LmsCourse", Arc::new(waitlist::WaitlistHook))
+        .register("LmsWaitlistEntry", Arc::new(waitlist::EntryHook))
         .register("LmsCohort", Arc::new(cohort::CohortHook))
         .register("LmsEnrollmentRule", Arc::new(rules::RuleHook))
         .register("LmsProgramme", Arc::new(rules::ProgrammeHook))
@@ -136,6 +140,7 @@ pub async fn maintenance_at(k: &Kernel, tenant: Uuid, at: chrono::DateTime<chron
         ("expired certificates", certificate::expire_all(k, &ctx, at).await),
         ("recertification", enrollment::recertify(k, &ctx, at).await),
         ("enrolment rules", rules::apply(k, &ctx, at).await),
+        ("waitlists", waitlist::promote_all(k, &ctx).await),
         ("lapsed purchases", payments::cancel_lapsed(k, &ctx).await),
         ("purge", purge(k, tenant).await),
         ("lti tokens", lti::purge(k, tenant).await),

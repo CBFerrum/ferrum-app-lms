@@ -149,6 +149,11 @@ function Learners({ roster, now }: { roster: Roster; now: number }) {
             ))}
           </select>
         )}
+        {cohorts.length > 0 && (
+          <Link className="btn btn-ghost btn-md" to="/e/LmsWaitlistEntry">
+            {tr("Waitlists")}
+          </Link>
+        )}
         <select className="select lms-select" aria-label={tr("Order")} value={f.sort} onChange={(e) => set({ sort: e.target.value as RosterFilter["sort"] })}>
           {SORTS.map((s) => (
             <option key={s.value} value={s.value}>

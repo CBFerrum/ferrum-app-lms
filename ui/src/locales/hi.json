@@ -704,5 +704,11 @@
   "Path completed": "पाथ पूरा हुआ",
   "This learning path is not available": "यह लर्निंग पाथ उपलब्ध नहीं है",
   "You are on this path": "आप इस पाथ पर हैं",
-  "You could not be enrolled in:": "आपको इनमें नामांकित नहीं किया जा सका:"
+  "You could not be enrolled in:": "आपको इनमें नामांकित नहीं किया जा सका:",
+  "Directions": "रास्ता",
+  "Full: {waiting} waiting": "भरा हुआ: {waiting} प्रतीक्षा में",
+  "Join the waitlist": "प्रतीक्षा सूची में जुड़ें",
+  "Leave the waitlist": "प्रतीक्षा सूची छोड़ें",
+  "Waitlists": "प्रतीक्षा सूचियाँ",
+  "You are number {position} on the waitlist for {cohort}": "आप {cohort} की प्रतीक्षा सूची में {position} नंबर पर हैं"
 }

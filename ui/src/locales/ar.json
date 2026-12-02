@@ -704,5 +704,11 @@
   "Path completed": "اكتمل المسار",
   "This learning path is not available": "مسار التعلم هذا غير متاح",
   "You are on this path": "أنت على هذا المسار",
-  "You could not be enrolled in:": "تعذر تسجيلك في:"
+  "You could not be enrolled in:": "تعذر تسجيلك في:",
+  "Directions": "الاتجاهات",
+  "Full: {waiting} waiting": "ممتلئة: {waiting} في الانتظار",
+  "Join the waitlist": "انضم إلى قائمة الانتظار",
+  "Leave the waitlist": "غادر قائمة الانتظار",
+  "Waitlists": "قوائم الانتظار",
+  "You are number {position} on the waitlist for {cohort}": "أنت رقم {position} في قائمة انتظار {cohort}"
 }

@@ -146,9 +146,24 @@ pub async fn for_lesson(k: &Kernel, ctx: &Ctx, tx: &mut Tx, lesson: Uuid, enroll
     if enrollment.is_some() && cohort.is_none() {
         return Ok(json!([]));
     }
-    let found: Vec<(Uuid, Uuid, String, DateTime<Utc>, Option<i64>, Option<String>, Option<String>, Option<bool>, Option<i32>)> = sqlx::query_as(
-        "select s.id, s.parent_id, s.title, s.starts_at, s.duration_minutes, s.join_url, s.meeting, a.attended, a.minutes \
-         from e_lms_cohort__sessions s \
+    let found: Vec<(
+        Uuid,
+        Uuid,
+        String,
+        DateTime<Utc>,
+        Option<i64>,
+        Option<String>,
+        Option<String>,
+        Option<bool>,
+        Option<i32>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "select s.id, s.parent_id, s.title, s.starts_at, s.duration_minutes, s.join_url, s.meeting, a.attended, a.minutes, \
+         v.venue_name, v.room, v.address, v.directions \
+         from e_lms_cohort__sessions s left join e_lms_venue v on v.tenant_id = s.tenant_id and v.id = s.venue \
          left join lms_session_attendance a on a.tenant_id = s.tenant_id and a.session_id = s.id and a.learner = $4 \
          where s.tenant_id = $1 and s.lesson = $2 and ($3::uuid is null or s.parent_id = $3) order by s.starts_at limit 100",
     )
@@ -159,11 +174,12 @@ pub async fn for_lesson(k: &Kernel, ctx: &Ctx, tx: &mut Tx, lesson: Uuid, enroll
     .fetch_all(&mut **tx)
     .await?;
     let mut out = vec![];
-    for (session, cohort, title, at, length, typed, meeting, attended, spent) in found {
+    for (session, cohort, title, at, length, typed, meeting, attended, spent, venue, room, address, directions) in found {
         let link = join_link(k, ctx.tenant, meeting.as_deref(), typed.as_deref()).await;
         out.push(json!({
             "session": session, "cohort": cohort, "title": title, "starts_at": util::ts(at), "duration_minutes": length.unwrap_or(60),
             "join_url": link, "has_meeting": meeting.is_some(), "attended": attended, "minutes": spent,
+            "venue": venue.map(|name| json!({"name": name, "room": room, "address": address, "directions": directions})),
         }));
     }
     Ok(json!(out))

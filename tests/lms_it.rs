@@ -4190,7 +4190,11 @@ async fn learning_paths() {
     let (b, b_lessons) = course_of(&t, &teacher, "Step B", 1, json!({})).await;
     let (c, c_lessons) = course_of(&t, &teacher, "Step C", 1, json!({})).await;
     let path = uid(&t
-        .insert(&teacher, "LmsLearningPath", json!({"title": "Track", "status": "Published", "ordered": true, "courses": [{"course": a}, {"course": b}, {"course": c}]}))
+        .insert(
+            &teacher,
+            "LmsLearningPath",
+            json!({"title": "Track", "status": "Published", "ordered": true, "courses": [{"course": a}, {"course": b}, {"course": c}]}),
+        )
         .await);
 
     // 1. In order: the first course only; the rest are locked.
@@ -4250,9 +4254,14 @@ async fn learning_paths() {
     assert!(t.try_insert(&t.admin, "LmsPathProgress", json!({"path": path.to_string(), "learner": "dee@paths.test"})).await.is_err());
 
     // 4. A path not in order enrols in everything, as before.
-    let flat = uid(&t.insert(&teacher, "LmsLearningPath", json!({"title": "Flat", "status": "Published", "courses": [{"course": a}, {"course": b}, {"course": c}]})).await);
+    let flat = uid(&t
+        .insert(&teacher, "LmsLearningPath", json!({"title": "Flat", "status": "Published", "courses": [{"course": a}, {"course": b}, {"course": c}]}))
+        .await);
     let joined = t.act(&dee, "LmsLearningPath", flat, "join", json!({})).await;
-    assert_eq!((joined["enrolled"].as_array().unwrap().len(), joined["locked"].as_array().unwrap().len(), joined["skipped"].as_array().unwrap().len()), (3, 0, 0));
+    assert_eq!(
+        (joined["enrolled"].as_array().unwrap().len(), joined["locked"].as_array().unwrap().len(), joined["skipped"].as_array().unwrap().len()),
+        (3, 0, 0)
+    );
 
     // 5. A refused course is retried when it may be, and the rules are never jumped.
     let (x, x_lessons) = course_of(&t, &teacher, "Step X", 1, json!({})).await;
@@ -4260,7 +4269,11 @@ async fn learning_paths() {
     let (d2, _) = course_of(&t, &teacher, "Step D2", 1, json!({"prerequisites": [{"course": x}]})).await;
     let (d3, _) = course_of(&t, &teacher, "Step D3", 1, json!({"self_enrollment": false})).await;
     let strict = uid(&t
-        .insert(&teacher, "LmsLearningPath", json!({"title": "Strict", "status": "Published", "ordered": true, "courses": [{"course": d1}, {"course": d2}, {"course": d3}]}))
+        .insert(
+            &teacher,
+            "LmsLearningPath",
+            json!({"title": "Strict", "status": "Published", "ordered": true, "courses": [{"course": d1}, {"course": d2}, {"course": d3}]}),
+        )
         .await);
     t.act(&eli, "LmsLearningPath", strict, "join", json!({})).await;
     finish(&t, &eli, uid(&enrolment_in(&t, d1, "eli@paths.test").await.unwrap()), &d1_lessons).await;
@@ -4274,7 +4287,13 @@ async fn learning_paths() {
     let e2 = enrolment_in(&t, d2, "eli@paths.test").await.expect("the upkeep enrols once the prerequisite is met");
     assert_eq!(t.page(Some(&eli), &format!("paths/{strict}")).await["courses"][2]["state"], json!("Locked"));
     // The third course is by invitation: finishing the second does not enrol the learner in it.
-    finish(&t, &eli, uid(&e2), &[t.list(&t.admin, "LmsLesson", json!({"course": d2.to_string()})).await.unwrap().remove(0)["id"].as_str().unwrap().parse().unwrap()]).await;
+    finish(
+        &t,
+        &eli,
+        uid(&e2),
+        &[t.list(&t.admin, "LmsLesson", json!({"course": d2.to_string()})).await.unwrap().remove(0)["id"].as_str().unwrap().parse().unwrap()],
+    )
+    .await;
     ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
     assert!(enrolment_in(&t, d3, "eli@paths.test").await.is_none(), "a path never enrols past a course's own rules");
     let eli_progress = t.list(&t.admin, "LmsPathProgress", json!({"learner": "eli@paths.test"})).await.unwrap().remove(0);
@@ -4288,7 +4307,12 @@ async fn learning_paths() {
 
     // 8. People already on a path (before progress existed) get their record from the upkeep, as people who did not join.
     let mut tx = t.k.db.tenant_tx(t.tenant).await.unwrap();
-    sqlx::query("delete from e_lms_path_progress where tenant_id = $1 and path = $2 and learner = 'dee@paths.test'").bind(t.tenant).bind(flat).execute(&mut *tx).await.unwrap();
+    sqlx::query("delete from e_lms_path_progress where tenant_id = $1 and path = $2 and learner = 'dee@paths.test'")
+        .bind(t.tenant)
+        .bind(flat)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
     let before = t.count("select count(*) from e_lms_path_progress where tenant_id = $1 and path = $2 and $3 = $3", flat, "").await;
     ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
@@ -4299,7 +4323,286 @@ async fn learning_paths() {
     // 9. Erasing a learner reaches their progress.
     t.k.erase_personal_data(&t.admin, "ben@paths.test", "his request").await.expect("erasure");
     assert_eq!(
-        t.count("select count(*) from e_lms_path_progress x where x.tenant_id = $1 and x.path = $2 and x::text ilike '%' || $3 || '%'", path, "ben@paths.test").await,
+        t.count("select count(*) from e_lms_path_progress x where x.tenant_id = $1 and x.path = $2 and x::text ilike '%' || $3 || '%'", path, "ben@paths.test")
+            .await,
         0
     );
+}
+
+// ───────────────────────────── lms-8: waitlists and venues ─────────────────────────────
+
+/// A cohort of the course, running today, with its capacity and whether it keeps a waitlist.
+async fn cohort_of(t: &T, who: &Ctx, course: Uuid, title: &str, capacity: i64, waitlist: bool, extra: Value) -> Uuid {
+    let today = who.today();
+    let mut c = json!({"course": course.to_string(), "title": title, "start_date": (today - chrono::Duration::days(7)).to_string(),
+        "end_date": (today + chrono::Duration::days(90)).to_string(), "capacity": capacity, "waitlist": waitlist, "instructors": [{"instructor": who.email}]});
+    c.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+    uid(&t.insert(who, "LmsCohort", c).await)
+}
+
+/// The learner's enrolment (admin's view) if there is one.
+async fn member(t: &T, course: Uuid, email: &str) -> Option<Doc> {
+    enrolment_in(t, course, email).await
+}
+
+#[test]
+fn a_cohort_waitlist() {
+    run(waitlists());
+}
+
+async fn waitlists() {
+    use ferrum_kernel::capability::Invocation;
+    let t = boot("waits", vec![], &[], |_| {}).await;
+    let teacher = t.user("teacher@waits.test", "Tara Teacher", "Instructor").await;
+    let manager = t.user("manager@waits.test", "Mona Manager", "LMS Manager").await;
+    let mut who = HashMap::new();
+    for n in ["a1", "a2", "a3", "a4", "a5", "a6"] {
+        who.insert(n, t.user(&format!("{n}@waits.test"), n, "Learner").await);
+    }
+    let mail = |n: &str| format!("{n}@waits.test");
+    let (course, _) = course_of(&t, &teacher, "Pottery", 1, json!({})).await;
+    let slug = t.get("LmsCourse", course).await["slug"].as_str().unwrap().to_string();
+    let k = cohort_of(&t, &teacher, course, "Spring", 1, true, json!({})).await;
+    let join = |n: &'static str, course: Uuid, cohort: Uuid| {
+        let (t, who) = (&t, who[n].clone());
+        async move { t.try_act(&who, "LmsCourse", course, "join_waitlist", json!({"cohort": cohort.to_string()})).await }
+    };
+
+    // 1. A full cohort refuses as before and takes a waiting list; joining again keeps the place.
+    t.insert(&who["a1"], "LmsEnrollment", json!({"course": course.to_string(), "cohort": k.to_string()})).await;
+    assert!(
+        matches!(err(t.try_insert(&who["a2"], "LmsEnrollment", json!({"course": course.to_string(), "cohort": k.to_string()})).await), Error::Conflict(m) if m.contains("full"))
+    );
+    let first = join("a2", course, k).await.expect("joined");
+    assert_eq!(first["position"], json!(1));
+    assert_eq!(join("a3", course, k).await.expect("joined")["position"], json!(2));
+    let again = join("a2", course, k).await.expect("again");
+    assert_eq!((again["position"].clone(), again["entry"].clone()), (json!(1), first["entry"].clone()));
+    assert_eq!(t.count("select count(*) from e_lms_waitlist_entry where tenant_id = $1 and cohort = $2 and $3 = $3", k, "").await, 2);
+    assert!(member(&t, course, &mail("a2")).await.is_none(), "waiting is not being enrolled");
+    let page = t.page(Some(&who["a3"]), &format!("courses/{slug}")).await;
+    assert_eq!((page["course"]["cohorts"][0]["waiting"].clone(), page["course"]["cohorts"][0]["my_waitlist"]["position"].clone()), (json!(2), json!(2)));
+
+    // 2. A withdrawal enrols the first in line in the same transaction, once told; the next moves up.
+    let e1 = uid(&member(&t, course, &mail("a1")).await.unwrap());
+    t.act(&who["a1"], "LmsEnrollment", e1, "withdraw", json!({})).await;
+    let e2 = member(&t, course, &mail("a2")).await.expect("the first in line is enrolled");
+    assert_eq!((e2["status"].clone(), e2["cohort"].clone()), (json!("Active"), json!(k.to_string())));
+    let entry = t.get("LmsWaitlistEntry", vid(&first["entry"])).await;
+    assert_eq!((entry["status"].clone(), entry["enrollment"].clone()), (json!("Enrolled"), e2["id"].clone()));
+    drain(&t.k).await;
+    assert_eq!(t.notes(&who["a2"], "You have a place").await, 1);
+    assert_eq!(t.notes(&who["a3"], "You have a place").await, 0);
+    assert!(member(&t, course, &mail("a3")).await.is_none());
+    let page = t.page(Some(&who["a3"]), &format!("courses/{slug}")).await;
+    assert_eq!(page["course"]["cohorts"][0]["my_waitlist"]["position"], json!(1));
+
+    // 6. A waitlist is one's own: others cannot read it; leaving answers true, then false; another course's cohort is refused.
+    assert!(t.k.get(&who["a4"], "LmsWaitlistEntry", vid(&first["entry"]), false).await.is_err());
+    assert!(t.list(&who["a4"], "LmsWaitlistEntry", json!({})).await.unwrap().is_empty());
+    let (other, _) = course_of(&t, &teacher, "Glass", 1, json!({})).await;
+    assert!(t.try_act(&who["a4"], "LmsCourse", other, "join_waitlist", json!({"cohort": k.to_string()})).await.is_err(), "the cohort is not that course's");
+    assert!(t.try_insert(&who["a4"], "LmsWaitlistEntry", json!({"cohort": k.to_string(), "learner": mail("a4")})).await.is_err(), "nobody types an entry in");
+    let leave = |n: &'static str| {
+        let (t, who) = (&t, who[n].clone());
+        async move { t.act(&who, "LmsCourse", course, "leave_waitlist", json!({"cohort": k.to_string()})).await }
+    };
+    assert_eq!(leave("a3").await["left"], json!(true));
+    assert_eq!(leave("a3").await["left"], json!(false));
+
+    // 3. A cohort without a waitlist refuses as before.
+    let (plain_course, _) = course_of(&t, &teacher, "Plain", 1, json!({})).await;
+    let plain = cohort_of(&t, &teacher, plain_course, "Plain", 1, false, json!({})).await;
+    t.insert(&who["a1"], "LmsEnrollment", json!({"course": plain_course.to_string(), "cohort": plain.to_string()})).await;
+    assert!(matches!(
+        err(t.try_insert(&who["a4"], "LmsEnrollment", json!({"course": plain_course.to_string(), "cohort": plain.to_string()})).await),
+        Error::Conflict(_)
+    ));
+    assert!(field_error(join("a4", plain_course, plain).await, "cohort").contains("no waitlist"));
+    assert!(matches!(err(join("a4", plain_course, Uuid::now_v7()).await), Error::Validation(_)), "no such cohort");
+
+    // 5. Nobody enrols past someone waiting; the upkeep serves the first in line when a manager frees a place.
+    let (held_course, _) = course_of(&t, &teacher, "Held", 1, json!({})).await;
+    let held = cohort_of(&t, &teacher, held_course, "Held", 1, true, json!({})).await;
+    t.insert(&who["a4"], "LmsEnrollment", json!({"course": held_course.to_string(), "cohort": held.to_string()})).await;
+    let waiting = join("a5", held_course, held).await.expect("waits");
+    let e4 = uid(&member(&t, held_course, &mail("a4")).await.unwrap());
+    t.k.delete(&manager, "LmsEnrollment", e4, None).await.expect("the manager removes an enrolment: no hook of Learn sees a place free");
+    let past = err(t.try_insert(&who["a6"], "LmsEnrollment", json!({"course": held_course.to_string(), "cohort": held.to_string()})).await);
+    assert!(matches!(&past, Error::Conflict(m) if m.contains("waiting")), "{past:?}");
+    ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert_eq!(t.get("LmsWaitlistEntry", vid(&waiting["entry"])).await["status"], json!("Enrolled"));
+    assert_eq!(member(&t, held_course, &mail("a5")).await.unwrap()["cohort"], json!(held.to_string()));
+
+    // 4. Places are never oversold: a withdrawal, a larger capacity and two direct enrolments at once.
+    let (busy_course, _) = course_of(&t, &teacher, "Busy", 1, json!({})).await;
+    let busy = cohort_of(&t, &teacher, busy_course, "Busy", 1, true, json!({})).await;
+    t.insert(&who["a1"], "LmsEnrollment", json!({"course": busy_course.to_string(), "cohort": busy.to_string()})).await;
+    for n in ["a2", "a3", "a4"] {
+        join(n, busy_course, busy).await.unwrap_or_else(|e| panic!("{n} waits: {e:?}"));
+    }
+    let e1b = uid(&member(&t, busy_course, &mail("a1")).await.unwrap());
+    let mut jobs = Vec::new();
+    {
+        let (k_, a1) = (t.k.clone(), who["a1"].clone());
+        jobs.push(tokio::spawn(async move { k_.run_action(&a1, "LmsEnrollment", e1b, "withdraw", json!({})).await.map(|_| ()) }));
+        let (k_, teacher_) = (t.k.clone(), teacher.clone());
+        jobs.push(tokio::spawn(async move { k_.update(&teacher_, "LmsCohort", busy, obj(json!({"capacity": 3})), None).await.map(|_| ()) }));
+        for n in ["a5", "a6"] {
+            let (k_, teacher_, who_) = (t.k.clone(), teacher.clone(), mail(n));
+            jobs.push(tokio::spawn(async move {
+                k_.insert(&teacher_, "LmsEnrollment", obj(json!({"course": busy_course.to_string(), "learner": who_, "cohort": busy.to_string()})))
+                    .await
+                    .map(|_| ())
+            }));
+        }
+    }
+    for j in jobs {
+        let _ = j.await.expect("task");
+    }
+    let (live, capacity) = (
+        t.count("select count(*) from e_lms_enrollment where tenant_id = $1 and cohort = $2 and status <> 'Withdrawn' and $3 = $3", busy, "").await,
+        t.get("LmsCohort", busy).await["capacity"].as_i64().unwrap(),
+    );
+    assert!(live <= capacity, "{live} live enrolments in a cohort of {capacity}");
+    assert_eq!(
+        t.count(
+            "select count(*) from e_lms_waitlist_entry w where w.tenant_id = $1 and w.cohort = $2 and w.status = 'Enrolled' and $3 = $3 \
+             and not exists (select 1 from e_lms_enrollment e where e.tenant_id = w.tenant_id and e.id = w.enrollment and e.cohort = w.cohort and e.status <> 'Withdrawn')",
+            busy,
+            ""
+        )
+        .await,
+        0,
+        "nobody is marked enrolled without a place"
+    );
+
+    // 7. The rules still apply when a place frees: someone who no longer meets a prerequisite is taken off with the reason.
+    let (basics, basics_lessons) = course_of(&t, &teacher, "Clay Basics", 1, json!({})).await;
+    let (adv, _) = course_of(&t, &teacher, "Clay Advanced", 1, json!({"prerequisites": [{"course": basics}]})).await;
+    for n in ["a2", "a3"] {
+        let e = enrol(&t, &teacher, basics, &[&mail(n)]).await;
+        finish(&t, &who[n], e[&mail(n)], &basics_lessons).await;
+    }
+    let rules = cohort_of(&t, &teacher, adv, "Advanced spring", 1, true, json!({})).await;
+    enrol(&t, &teacher, adv, &[&mail("a1")]).await;
+    let e_a1 = uid(&member(&t, adv, &mail("a1")).await.unwrap());
+    t.k.update(&teacher, "LmsEnrollment", e_a1, obj(json!({"cohort": rules.to_string()})), None).await.expect("a1 in the cohort");
+    let wait = |n: &'static str| {
+        let (t, who) = (&t, who[n].clone());
+        async move { t.act(&who, "LmsCourse", adv, "join_waitlist", json!({"cohort": rules.to_string()})).await }
+    };
+    let w2 = wait("a2").await;
+    wait("a3").await;
+    let lapsed = uid(&member(&t, basics, &mail("a2")).await.unwrap());
+    t.k.delete(&manager, "LmsEnrollment", lapsed, None).await.expect("a2's prerequisite is gone");
+    t.act(&who["a1"], "LmsEnrollment", e_a1, "withdraw", json!({})).await;
+    let off = t.get("LmsWaitlistEntry", vid(&w2["entry"])).await;
+    assert_eq!(off["status"], json!("Left"));
+    assert!(off["note"].as_str().unwrap().contains("Clay Basics"), "{off:?}");
+    assert!(member(&t, adv, &mail("a2")).await.is_none());
+    assert!(member(&t, adv, &mail("a3")).await.is_some_and(|e| e["status"] == json!("Active")), "the next in line is enrolled");
+
+    // 10. Both actions go through the gate: the same key is a repeat.
+    let (gated_course, _) = course_of(&t, &teacher, "Gated", 1, json!({})).await;
+    let gated = cohort_of(&t, &teacher, gated_course, "Gated", 1, true, json!({})).await;
+    t.insert(&who["a1"], "LmsEnrollment", json!({"course": gated_course.to_string(), "cohort": gated.to_string()})).await;
+    let inv = |key: &str| Invocation::new("lms.lms_course.join_waitlist", json!({"id": gated_course, "params": {"cohort": gated.to_string()}})).key(key);
+    assert!(!t.k.invoke(&who["a6"], inv("w1")).await.expect("joined").repeated);
+    assert!(t.k.invoke(&who["a6"], inv("w1")).await.expect("repeat").repeated);
+    assert_eq!(t.count("select count(*) from e_lms_waitlist_entry where tenant_id = $1 and cohort = $2 and $3 = $3", gated, "").await, 1);
+
+    // 11. Erasing a learner reaches the waitlist.
+    t.k.erase_personal_data(&t.admin, &mail("a6"), "her request").await.expect("erasure");
+    assert_eq!(
+        t.count(
+            "select count(*) from e_lms_waitlist_entry x where x.tenant_id = $1 and x.cohort = $2 and x::text ilike '%' || $3 || '%'",
+            gated,
+            "a6@waits.test"
+        )
+        .await,
+        0
+    );
+}
+
+#[test]
+fn venues_are_not_double_booked() {
+    run(venues());
+}
+
+async fn venues() {
+    let t = boot("rooms", vec![], &[], |_| {}).await;
+    let teacher = t.user("teacher@rooms.test", "Tara Teacher", "Instructor").await;
+    let (course, _) = course_of(&t, &teacher, "Welding", 1, json!({})).await;
+    let hall = uid(&t.insert(&teacher, "LmsVenue", json!({"venue_name": "Hall", "room": "A1", "address": "1 Main St", "seats": 10})).await);
+    let session = |at: &str, minutes: i64| json!({"title": "Class", "starts_at": at, "duration_minutes": minutes, "venue": hall.to_string()});
+    let first = cohort_of(&t, &teacher, course, "Mornings", 5, false, json!({"sessions": [session("2037-05-01T10:00:00Z", 60)]})).await;
+
+    // 8. Two cohorts cannot overlap in one venue, and the clash names the other.
+    let clash = t
+        .try_insert(
+            &teacher,
+            "LmsCohort",
+            json!({"course": course.to_string(), "title": "Clash", "start_date": "2037-04-01", "end_date": "2037-06-01", "capacity": 5,
+        "sessions": [session("2037-05-01T10:30:00Z", 60)]}),
+        )
+        .await;
+    assert!(field_error(clash, "venue").contains("Mornings"));
+    // The next hour is free, and so is the venue for a session of the same cohort only once.
+    let next = t
+        .try_insert(
+            &teacher,
+            "LmsCohort",
+            json!({"course": course.to_string(), "title": "Next", "start_date": "2037-04-01", "end_date": "2037-06-01", "capacity": 5,
+        "sessions": [session("2037-05-01T11:00:00Z", 60)]}),
+        )
+        .await;
+    assert!(next.is_ok(), "{next:?}");
+    let twice =
+        t.try_update(&teacher, "LmsCohort", first, json!({"sessions": [session("2037-05-01T10:00:00Z", 60), session("2037-05-01T10:30:00Z", 60)]})).await;
+    assert!(field_error(twice, "venue").contains("this cohort"));
+    // Two saves at once for the same hour: exactly one succeeds.
+    let race_at = |title: &'static str| {
+        let (k, teacher, hall) = (t.k.clone(), teacher.clone(), hall);
+        async move {
+            k.insert(
+                &teacher,
+                "LmsCohort",
+                obj(json!({"course": course.to_string(), "title": title, "start_date": "2037-04-01", "end_date": "2037-09-01", "capacity": 5,
+                    "sessions": [{"title": "Class", "starts_at": "2037-08-01T10:00:00Z", "duration_minutes": 60, "venue": hall.to_string()}]})),
+            )
+            .await
+        }
+    };
+    let (x, y) = tokio::join!(tokio::spawn(race_at("Race one")), tokio::spawn(race_at("Race two")));
+    let outcomes = [x.unwrap().is_ok(), y.unwrap().is_ok()];
+    assert_eq!(outcomes.iter().filter(|o| **o).count(), 1, "{outcomes:?}");
+
+    // 9. A cohort fits its room.
+    let big = t
+        .try_insert(
+            &teacher,
+            "LmsCohort",
+            json!({"course": course.to_string(), "title": "Big", "start_date": "2037-04-01", "end_date": "2037-06-01", "capacity": 11,
+        "sessions": [session("2037-05-02T10:00:00Z", 60)]}),
+        )
+        .await;
+    assert!(field_error(big, "capacity").contains("10 seats"));
+    let unlimited = t
+        .try_insert(
+            &teacher,
+            "LmsCohort",
+            json!({"course": course.to_string(), "title": "Open", "start_date": "2037-04-01", "end_date": "2037-06-01",
+        "sessions": [session("2037-05-02T10:00:00Z", 60)]}),
+        )
+        .await;
+    assert!(field_error(unlimited, "capacity").contains("10 seats"));
+
+    // Where a session is, for people in the cohort.
+    let asha = t.user("asha@rooms.test", "Asha Rao", "Learner").await;
+    let e = enrol(&t, &teacher, course, &["asha@rooms.test"]).await;
+    t.update(&teacher, "LmsEnrollment", e["asha@rooms.test"], json!({"cohort": first.to_string()})).await;
+    let mine = t.page(Some(&asha), "dashboard").await;
+    assert_eq!(mine["upcoming_sessions"][0]["venue"]["name"], json!("Hall"), "{mine}");
+    assert_eq!(mine["upcoming_sessions"][0]["venue"]["room"], json!("A1"));
 }

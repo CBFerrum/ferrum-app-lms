@@ -14,7 +14,7 @@ import { DueMarks, useDues } from "./Due";
 import { dueLabel, duration, sessionStart } from "./format";
 import { Glyph, LESSON_LABEL } from "./Glyph";
 import { paths } from "./lesson";
-import { Cover, LearnTabs, ProgressLine } from "./parts";
+import { Cover, LearnTabs, ProgressLine, SessionWhere } from "./parts";
 import type { DueAssignment, EnrolmentDue, MyCourse } from "./types";
 
 const DUE_TONE: Record<DueAssignment["status"], "neutral" | "blue" | "amber" | "red"> = {
@@ -191,6 +191,7 @@ export function Home() {
                         <span className="faint">
                           {isolate(sessionStart(s.starts_at, s.time_zone))} · {isolate(s.course_title)}
                         </span>
+                        <SessionWhere venue={s.venue} />
                       </div>
                       {s.join_url ? (
                         <a className="btn btn-default btn-sm" href={s.join_url} target="_blank" rel="noopener noreferrer">

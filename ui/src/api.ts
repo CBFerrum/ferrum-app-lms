@@ -94,6 +94,8 @@ export const buy = (course: string) => act<{ purchase: Purchase }>("LmsCourse", 
 export const reactivate = (enrollment: string) => act("LmsEnrollment", enrollment, "reactivate");
 export const joinPath = (path: string) =>
   act<{ progress: string; status: string; enrolled: unknown[]; already_enrolled: unknown[]; skipped: { course_title: string; reason: string }[]; locked: unknown[] }>("LmsLearningPath", path, "join");
+export const joinWaitlist = (course: string, cohort: string) => act<{ entry: string; position: number }>("LmsCourse", course, "join_waitlist", { cohort });
+export const leaveWaitlist = (course: string, cohort: string) => act<{ left: boolean }>("LmsCourse", course, "leave_waitlist", { cohort });
 export const getPath = (id: string) => api.get<PathPage>(app(`paths/${seg(id)}`));
 
 export const completeLesson = (enrollment: string, lesson: string) => act<CompletionSummary>("LmsEnrollment", enrollment, "complete_lesson", { lesson });

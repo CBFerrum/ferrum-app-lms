@@ -90,7 +90,17 @@ impl DocHook for EnrollmentHook {
             let fresh = obj(&[("due_reminder_at", Value::Null), ("overdue_reminder_at", Value::Null)]);
             hc.kernel.set_values_tx(&sys(hc.ctx), hc.tx, "LmsEnrollment", doc_id(doc)?, fresh).await?;
         }
-        match old {
+        // The cohort a place freed in: the learner withdrew, or moved to another cohort.
+        let freed = old.and_then(|o| {
+            if s(o, "status") != Some(WITHDRAWN) && s(doc, "status") == Some(WITHDRAWN) {
+                id(doc, "cohort")
+            } else if o.get("cohort") != doc.get("cohort") {
+                id(o, "cohort")
+            } else {
+                None
+            }
+        });
+        let outcome = match old {
             None => announce(hc.kernel, hc.ctx, hc.tx, doc).await,
             Some(old) if !hc.ctx.is_system => {
                 if old.get("course") != doc.get("course") || old.get("learner") != doc.get("learner") {
@@ -105,7 +115,12 @@ impl DocHook for EnrollmentHook {
                 Ok(())
             }
             Some(_) => Ok(()),
+        };
+        outcome?;
+        if let Some(cohort) = freed {
+            crate::waitlist::promote(hc.kernel, hc.ctx, hc.tx, cohort).await?;
         }
+        Ok(())
     }
 
     async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, params: &Value) -> Result<Option<Value>> {
@@ -323,6 +338,10 @@ async fn check_cohort(ctx: &Ctx, tx: &mut Tx, course: &Doc, cohort: Uuid, me: Op
         .await?;
         if taken >= capacity {
             return Err(Error::Conflict(format!("the cohort {title} is full ({capacity} places)")));
+        }
+        // A place that is free while someone waits is theirs: a self-enrolment does not pass them.
+        if !author && crate::waitlist::anyone_waiting(tx, ctx.tenant, cohort).await? {
+            return Err(Error::Conflict(format!("others are waiting for the cohort {title}: join its waitlist")));
         }
     }
     Ok(())

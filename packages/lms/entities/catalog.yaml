@@ -127,6 +127,27 @@
       params:
         - {name: post, type: data, label: Post, required: true}
         - {name: reason, type: text, label: Reason, required: true}
+    - name: join_waitlist
+      label: Join a Cohort's Waitlist
+      permission: read
+      hidden: true
+      params:
+        - {name: cohort, type: data, label: Cohort, required: true, description: "The id of a full cohort of this course that keeps a waitlist"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {entry: {type: string, format: uuid}, position: {type: integer}}}
+        completion: "The caller is on the cohort's waitlist once, at the position answered; joining again keeps their place"
+        compensate_with: leave_waitlist
+    - name: leave_waitlist
+      label: Leave a Cohort's Waitlist
+      permission: read
+      hidden: true
+      params:
+        - {name: cohort, type: data, label: Cohort, required: true}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {left: {type: boolean}}}
+        completion: "The caller is no longer waiting for the cohort; left is false when they were not"
   list: {columns: [title, status, visibility, category, lesson_count], sort: title asc}
 
 - name: LmsChapter
@@ -242,6 +263,21 @@
     - {name: instructor, type: email, required: true, in_list: true}
     - {name: instructor_name, type: data, read_only: true, in_list: true}
 
+- name: LmsVenue
+  label: Venue
+  kind: master
+  module: learn
+  title_field: venue_name
+  description: "A room where live sessions are held. Two sessions cannot overlap in one venue, and a cohort that meets in it has at most its seats."
+  fields:
+    - {name: venue_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
+    - {name: address, type: text, max_length: 500}
+    - {name: room, type: data, max_length: 100, in_list: true}
+    - {name: seats, type: int, default: 0, min: 0, max: 100000, in_list: true, description: "0 = not limited by the room"}
+    - {name: directions, type: text, max_length: 2000, description: "Shown to the cohort's members"}
+    - {name: active, type: check, default: true, in_list: true, in_filter: true}
+  list: {columns: [venue_name, room, seats, active], sort: venue_name asc}
+
 - name: LmsCohortSession
   label: Live Session
   kind: child
@@ -250,6 +286,7 @@
     - {name: starts_at, type: datetime, required: true, in_list: true}
     - {name: duration_minutes, type: int, required: true, default: 60, min: 5, max: 1440, in_list: true}
     - {name: join_url, type: url, label: Join Link, max_length: 1000, in_list: true, description: "https link of the meeting; shown to cohort members only. Empty: when the workspace has Mail, Chat and Calendar with a meeting server, the session gets a meeting of its own and members get their join link"}
+    - {name: venue, type: link, to: LmsVenue, in_list: true, description: "Where it is held, when it is in a room"}
     - {name: instructor, type: email, label: Host, description: "Hosts the meeting; the cohort's first instructor when empty"}
     - {name: lesson, type: link, to: LmsLesson, label: Lesson Credited, description: "A lesson of type Live in this cohort's course: learners who attend get it done"}
     - {name: credit_percent, type: int, label: Attendance Needed (%), default: 50, min: 0, max: 100, description: "Share of the session a learner must be in the meeting to count as attending (meeting attendance only)"}
@@ -270,6 +307,7 @@
     - {name: end_date, type: date, required: true, in_list: true}
     - {name: time_zone, type: data, max_length: 64, description: "IANA time zone of the live sessions (e.g. Europe/Berlin); the workspace's when empty"}
     - {name: capacity, type: int, default: 0, min: 0, max: 100000, in_list: true, description: "Most learners at once (withdrawn ones do not count); 0 = no limit"}
+    - {name: waitlist, type: check, label: Keep a Waitlist, description: "When the cohort is full, learners join a list and are enrolled in order as places free"}
     - {name: instructors, type: table, of: LmsCohortInstructor}
     - {name: sessions, type: table, of: LmsCohortSession, label: Live Sessions}
     - {name: description, type: markdown, max_length: 100000}
@@ -301,6 +339,27 @@
       params:
         - {name: session, type: data, label: Session, required: true, description: "The id of the live session"}
   list: {columns: [title, course, start_date, end_date, capacity], sort: start_date desc}
+
+- name: LmsWaitlistEntry
+  label: Waitlist Entry
+  label_plural: Waitlist Entries
+  kind: master
+  module: learn
+  title_field: learner_name
+  owner_fields: [learner]
+  unique: [[cohort, learner]]
+  description: "A learner waiting for a place in a full cohort. Written by the course's Join Waitlist and Leave Waitlist actions and by Learn when a place frees."
+  fields:
+    - {name: cohort, type: link, to: LmsCohort, required: true, read_only: true, in_list: true, in_filter: true, on_delete: cascade}
+    - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
+    - {name: learner, type: email, required: true, read_only: true, in_list: true, in_filter: true}
+    - {name: learner_name, type: data, read_only: true, in_list: true}
+    - {name: status, type: select, options: [Waiting, Enrolled, Left], default: Waiting, read_only: true, in_list: true, in_filter: true}
+    - {name: joined_at, type: datetime, read_only: true, in_list: true, description: "Their place in line: earlier first"}
+    - {name: settled_at, type: datetime, read_only: true}
+    - {name: enrollment, type: link, to: LmsEnrollment, read_only: true, on_delete: set_null}
+    - {name: note, type: data, max_length: 300, read_only: true, description: "Why Learn took them off the list, when it did"}
+  list: {columns: [learner_name, cohort, status, joined_at], sort: joined_at asc}
 
 - name: LmsLtiTool
   label: LTI Tool

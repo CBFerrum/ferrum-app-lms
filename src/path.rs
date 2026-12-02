@@ -53,7 +53,19 @@ async fn states(ctx: &Ctx, tx: &mut Tx, path: Uuid, learner: &str) -> Result<Vec
     .await?;
     Ok(found
         .into_iter()
-        .map(|(c, t, done, live)| (c, t, if done { State::Completed } else if live { State::InProgress } else { State::None }))
+        .map(|(c, t, done, live)| {
+            (
+                c,
+                t,
+                if done {
+                    State::Completed
+                } else if live {
+                    State::InProgress
+                } else {
+                    State::None
+                },
+            )
+        })
         .collect())
 }
 
@@ -130,10 +142,7 @@ pub async fn advance_for(k: &Kernel, ctx: &Ctx, tx: &mut Tx, learner: &str, cour
 
 /// The progress row of `learner` on `path`, made when there is none (the caller holds the advisory lock of the pair).
 async fn progress_of(k: &Kernel, ctx: &Ctx, tx: &mut Tx, path: Uuid, learner: &str, name: &str, joined: bool) -> Result<Doc> {
-    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("lms:path:{}:{path}:{learner}", ctx.tenant))
-        .execute(&mut **tx)
-        .await?;
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("lms:path:{}:{path}:{learner}", ctx.tenant)).execute(&mut **tx).await?;
     let found: Option<Uuid> = sqlx::query_scalar("select id from e_lms_path_progress where tenant_id = $1 and path = $2 and learner = $3 for update")
         .bind(ctx.tenant)
         .bind(path)
@@ -186,16 +195,18 @@ pub async fn page(k: &Kernel, ctx: &Ctx, tx: &mut Tx, path_id: Uuid) -> Result<V
     let list = states(ctx, tx, path_id, &me).await?;
     let ordered = b(&path, "ordered");
     let first = list.iter().position(|c| c.2 != State::Completed);
-    let joined: Option<(Uuid, String, Option<chrono::DateTime<chrono::Utc>>)> =
-        sqlx::query_as("select id, status, completed_at from e_lms_path_progress where tenant_id = $1 and path = $2 and learner = $3 and joined_at is not null")
-            .bind(ctx.tenant)
-            .bind(path_id)
-            .bind(&me)
-            .fetch_optional(&mut **tx)
-            .await?;
+    let joined: Option<(Uuid, String, Option<chrono::DateTime<chrono::Utc>>)> = sqlx::query_as(
+        "select id, status, completed_at from e_lms_path_progress where tenant_id = $1 and path = $2 and learner = $3 and joined_at is not null",
+    )
+    .bind(ctx.tenant)
+    .bind(path_id)
+    .bind(&me)
+    .fetch_optional(&mut **tx)
+    .await?;
     let mut courses = Vec::new();
     for (i, (course, title, state)) in list.iter().enumerate() {
-        let slug: Option<String> = sqlx::query_scalar("select slug from e_lms_course where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(course).fetch_one(&mut **tx).await?;
+        let slug: Option<String> =
+            sqlx::query_scalar("select slug from e_lms_course where tenant_id = $1 and id = $2").bind(ctx.tenant).bind(course).fetch_one(&mut **tx).await?;
         let (label, reason) = match state {
             State::Completed => ("Completed", None),
             State::InProgress => ("In progress", None),

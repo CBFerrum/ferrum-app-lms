@@ -52,6 +52,19 @@ export interface CohortInfo {
   start_date: string;
   end_date: string;
   places: Places;
+  /** The cohort keeps a waitlist: a full one can be joined. */
+  waitlist?: boolean;
+  waiting?: number;
+  /** The reader's own place on the list. */
+  my_waitlist?: { entry: string; position: number } | null;
+}
+
+/** Where a live session is held. */
+export interface Venue {
+  name: string;
+  room: string | null;
+  address: string | null;
+  directions: string | null;
 }
 
 export interface Session {
@@ -65,6 +78,7 @@ export interface Session {
   cohort: string;
   cohort_title: string;
   course_title: string;
+  venue?: Venue | null;
 }
 
 /** A course in a catalog. */
@@ -288,6 +302,7 @@ export interface LiveSession {
   /** Null until the session has been read or marked. */
   attended: boolean | null;
   minutes: number | null;
+  venue?: Venue | null;
 }
 
 /** What `session_attendance` answers: the learners recorded so far. */

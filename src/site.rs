@@ -269,9 +269,9 @@ async fn course_page(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, audience:
             }
         }
     }
-    let cohorts: Vec<(Uuid, String, chrono::NaiveDate, chrono::NaiveDate, Option<i64>, i64)> = sqlx::query_as(
+    let cohorts: Vec<(Uuid, String, chrono::NaiveDate, chrono::NaiveDate, Option<i64>, i64, bool)> = sqlx::query_as(
         "select c.id, c.title, c.start_date, c.end_date, c.capacity, (select count(*) from e_lms_enrollment e where e.tenant_id = c.tenant_id \
-         and e.cohort = c.id and e.status <> 'Withdrawn') from e_lms_cohort c where c.tenant_id = $1 and c.course = $2 and c.end_date >= $3 \
+         and e.cohort = c.id and e.status <> 'Withdrawn'), coalesce(c.waitlist, false) from e_lms_cohort c where c.tenant_id = $1 and c.course = $2 and c.end_date >= $3 \
          order by c.start_date",
     )
     .bind(ctx.tenant)
@@ -279,6 +279,8 @@ async fn course_page(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, audience:
     .bind(ctx.today())
     .fetch_all(&mut **tx)
     .await?;
+    let ids: Vec<Uuid> = cohorts.iter().map(|c| c.0).collect();
+    let standing = crate::waitlist::standing(ctx, tx, &ids).await?;
     let category = match id(course, "category") {
         Some(cat) => sqlx::query_scalar::<_, String>("select category_name from e_lms_category where tenant_id = $1 and id = $2")
             .bind(ctx.tenant)
@@ -298,10 +300,14 @@ async fn course_page(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, audience:
         "self_enrollment": course.get("self_enrollment"),
         "instructors": rows(course, "instructors").iter().filter_map(|r| s(r, "instructor_name").or(s(r, "instructor")).map(str::to_string)).collect::<Vec<_>>(),
         "prerequisites": prerequisites,
-        "cohorts": cohorts.iter().map(|(cid, title, start, end, capacity, taken)| {
+        "cohorts": cohorts.iter().map(|(cid, title, start, end, capacity, taken, waitlist)| {
             let mut c = Doc::new();
             c.insert("capacity".into(), json!(capacity.unwrap_or(0)));
-            json!({"id": cid, "title": title, "start_date": start.to_string(), "end_date": end.to_string(), "places": cohort::places(&c, *taken)})
+            let (waiting, mine) = standing.get(cid).copied().unwrap_or((0, None));
+            json!({
+                "id": cid, "title": title, "start_date": start.to_string(), "end_date": end.to_string(), "places": cohort::places(&c, *taken),
+                "waitlist": waitlist, "waiting": waiting, "my_waitlist": mine.map(|(entry, position)| json!({"entry": entry, "position": position})),
+            })
         }).collect::<Vec<_>>(),
         "chapters": outline["chapters"].take(),
     }))

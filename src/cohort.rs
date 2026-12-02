@@ -74,6 +74,7 @@ impl DocHook for CohortHook {
             .collect();
         let mut errors = errors;
         errors.extend(live::check(hc, doc).await?);
+        errors.extend(crate::venue::check(hc, doc).await?);
         if errors.is_empty() { Ok(()) } else { Err(Error::Validation(errors)) }
     }
 
@@ -90,7 +91,12 @@ impl DocHook for CohortHook {
                 return Err(Error::field("course", "a cohort with learners cannot move to another course"));
             }
         }
-        live::sync(hc, doc, old).await
+        live::sync(hc, doc, old).await?;
+        // More places, or a waitlist just kept: the people waiting are served.
+        if old.is_some_and(|o| o.get("capacity") != doc.get("capacity") || o.get("waitlist") != doc.get("waitlist")) {
+            crate::waitlist::promote(hc.kernel, hc.ctx, hc.tx, doc_id(doc)?).await?;
+        }
+        Ok(())
     }
 
     async fn before_delete(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
@@ -253,10 +259,27 @@ pub async fn upcoming(k: &Kernel, tx: &mut ferrum_kernel::Tx, ctx: &Ctx, cohorts
     if cohorts.is_empty() {
         return Ok(vec![]);
     }
-    let found: Vec<(Uuid, String, DateTime<Utc>, Option<i64>, Option<String>, Uuid, String, Option<String>, String, Option<String>)> = sqlx::query_as(
-        "select s.id, s.title, s.starts_at, s.duration_minutes, s.join_url, c.id, c.title, c.time_zone, co.title, s.meeting \
+    let found: Vec<(
+        Uuid,
+        String,
+        DateTime<Utc>,
+        Option<i64>,
+        Option<String>,
+        Uuid,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+    )> = sqlx::query_as(
+        "select s.id, s.title, s.starts_at, s.duration_minutes, s.join_url, c.id, c.title, c.time_zone, co.title, s.meeting, \
+         v.venue_name, v.room, v.address, v.directions \
          from e_lms_cohort__sessions s join e_lms_cohort c on c.tenant_id = s.tenant_id and c.id = s.parent_id \
          join e_lms_course co on co.tenant_id = c.tenant_id and co.id = c.course \
+         left join e_lms_venue v on v.tenant_id = s.tenant_id and v.id = s.venue \
          where s.tenant_id = $1 and s.parent_id = any($2) and s.starts_at + make_interval(mins => coalesce(s.duration_minutes, 60)::int) > now() \
          order by s.starts_at limit $3",
     )
@@ -266,12 +289,13 @@ pub async fn upcoming(k: &Kernel, tx: &mut ferrum_kernel::Tx, ctx: &Ctx, cohorts
     .fetch_all(&mut **tx)
     .await?;
     let mut out = vec![];
-    for (sid, title, at, minutes, typed, cid, ctitle, tz, course, meeting) in found {
+    for (sid, title, at, minutes, typed, cid, ctitle, tz, course, meeting, venue, room, address, directions) in found {
         let url = live::join_link(k, ctx.tenant, meeting.as_deref(), typed.as_deref()).await;
         let tz = zone(tz.as_deref(), &ctx.schema.timezone);
         out.push(json!({
             "session": sid, "title": title, "starts_at": util::ts(at), "local_start": local_rfc3339(at, tz), "time_zone": tz.name(),
             "duration_minutes": minutes.unwrap_or(60), "join_url": url, "cohort": cid, "cohort_title": ctitle, "course_title": course,
+            "venue": venue.map(|name| json!({"name": name, "room": room, "address": address, "directions": directions})),
         }));
     }
     Ok(out)

@@ -18,6 +18,7 @@ import { LivePanel } from "./Live";
 import { previewText } from "./Record";
 import { Home } from "./Home";
 import { PathRoute } from "./Path";
+import { SessionWhere } from "./parts";
 import { PlayerRoute } from "./Player";
 import { PublicCatalog, PublicCertificate, PublicCourse, PublicLesson } from "./Public";
 import { docKey, type LessonDoc, LessonEditor } from "./LessonEditor";
@@ -912,5 +913,39 @@ describe("learning paths", () => {
   it("a_path_not_joined_offers_to_join_and_a_completed_one_says_so", () => {
     expect(show(page({ progress: null }))).toContain("Join path");
     expect(show(page({ progress: { id: "g1", status: "Completed", completed_at: "2026-11-02T10:00:00.000Z" } }))).toContain("Path completed");
+  });
+});
+
+describe("cohort waitlists and venues", () => {
+  const cohort = (over: Partial<CoursePage["cohorts"][number]> = {}): CoursePage["cohorts"][number] => ({ id: "k1", title: "Spring", start_date: "2026-11-01", end_date: "2027-02-01", places: { capacity: 1, taken: 1, free: 0 }, waitlist: true, waiting: 2, my_waitlist: null, ...over });
+  const show = (cohorts: CoursePage["cohorts"]) => draw("/course/intro-to-rust", "/course/:ref", <CourseRoute />, (qc) => qc.setQueryData(keys.course("intro-to-rust"), { ...course(), can_enroll: true, my_enrollment: undefined, cohorts }));
+
+  it("a_full_cohort_with_a_waitlist_offers_to_join", () => {
+    const html = show([cohort()]);
+    expect(html).toContain("Full: 2 waiting");
+    expect(html).not.toContain("disabled");
+  });
+
+  it("a_full_cohort_without_a_waitlist_stays_closed", () => {
+    const html = show([cohort({ waitlist: false })]);
+    expect(html).toContain("Full");
+    expect(html).toContain("disabled");
+  });
+
+  it("someone_waiting_sees_their_place", () => {
+    const html = show([cohort({ my_waitlist: { entry: "w1", position: 2 } })]);
+    expect(html).toContain("You are number 2 on the waitlist for Spring");
+    expect(html).toContain("Leave the waitlist");
+  });
+});
+
+describe("venues", () => {
+  it("a_session_in_a_room_says_where", () => {
+    const html = render(<SessionWhere venue={{ name: "Main Hall", room: "A1", address: "1 High Street", directions: "Second door on the left" }} />);
+    expect(html).toContain("Main Hall, A1");
+    expect(html).toContain("1 High Street");
+    expect(html).toContain("Directions");
+    expect(html).toContain("Second door on the left");
+    expect(render(<SessionWhere venue={null} />)).toBe("");
   });
 });
