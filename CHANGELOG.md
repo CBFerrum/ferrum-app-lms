@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.0
+
+New entities LmsPathProgress, LmsVenue, LmsWaitlistEntry, LmsPeerReview, LmsAssignmentGroup; new package `lms_hr` (connector app Learn and People 0.1.0); package lms 0.8.0. Interface rebuilt. Needs Ferrum with `hr.company.find_employee` and `hr.employee.record_training` for the connector (HR 0.25).
+
+- **lms-7.** Learning paths in order: joining makes one progress record, a course opens when the one before is completed, a refused course is tried again by the upkeep, the learner is told once when the path is done; the self-enrolment rules are one function. Route `GET /api/app/lms/paths/{id}` and a path page.
+- **lms-8.** Classroom venues (never booked twice for overlapping sessions, never for a cohort larger than the seats) and a cohort waitlist (the first in line is enrolled in the transaction that frees a place, under the learner's own rules).
+- **lms-10, lms-11.** Peer review of assignments: `lms.lms_assignment.assign_reviews`, `lms.lms_peer_review.review`, routes `reviews`, `reviews/{id}`, `reviews/{id}/file`; advisory, anonymous by default; screens for reviewers, authors and graders.
+- **lms-12.** Group assignments: one submission per group, the grade copied to every member's own submission.
+- **lms-13.** A completed course reaches HR through HR's own operation (connector Learn and People); Learn no longer writes HR's tables.
+- **Contracts.** Every action (visible and hidden) carries a contract; the lesson and quiz ids the player sends are declared parameters.
+
 ## 0.13.0
 
 New entity (LmsAnnouncement) and action (Announce); package lms 0.7.0. Interface rebuilt.
