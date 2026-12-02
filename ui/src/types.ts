@@ -220,7 +220,22 @@ export interface SubmissionRow {
   feedback: string | null;
   /** The filled rubric of a graded submission (the server names it `rubric`: src/assignment.rs:400). */
   rubric?: RubricResult | null;
+  /** Peer reviews of this work (none when the assignment asks for none). */
+  peer_reviews?: PeerReviews | null;
+  /** A member's copy of their group's result. */
+  copied?: boolean;
 }
+
+/** A review given to the reader (`reviews`). */
+export interface ReviewRow { id: string; status: "Assigned" | "Done"; done_at: string | null; course: { slug: string; title: string }; assignment: { id: string; title: string } }
+export interface ReviewPage {
+  review: { id: string; status: "Assigned" | "Done"; score: string | null; comment: string | null; rubric_result: RubricResult | null };
+  assignment: { title: string; instructions: string | null; max_score: string; rubric: RubricDef | null };
+  work: { answer: string | null; file: string | null; author_name: string | null };
+}
+export interface PeerReviews { asked: number; done: number; shown: { score: string | null; comment: string | null; rubric_result: RubricResult | null; reviewer_name: string | null }[] }
+/** The reader's group for a group assignment. */
+export interface WorkGroup { id: string; name: string; members: string[]; waiting_by: string | null }
 
 export interface AssignmentState {
   id: string;
@@ -238,6 +253,7 @@ export interface AssignmentState {
   can_submit: boolean;
   reason: string | null;
   submissions: SubmissionRow[];
+  group?: WorkGroup | null;
 }
 
 /** What Learn's player needs to run a SCORM lesson (none until its package is in). */

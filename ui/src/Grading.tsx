@@ -7,9 +7,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router";
 import { api, docPath, errorMessage, formatDateTime, relativeTime, t, isolate } from "@ferrum/client";
+import { Link } from "react-router";
 import { Alert, Badge, Button, Field, PageLoading, StatePanel, toast, useLiveEntity } from "@ferrum/kit";
 import { Failed } from "./states";
-import { getRubric, getWaitingAnswers, gradeAnswer, keys, reviewAttempt, rowsOf } from "./api";
+import { assignReviews, getRubric, getWaitingAnswers, gradeAnswer, keys, reviewAttempt, reviewsOf, rowsOf } from "./api";
 import { aboutPoints, complete } from "./rubric";
 import type { RubricDef, WaitingAttempt } from "./types";
 import { Glyph } from "./Glyph";
@@ -28,12 +29,93 @@ export interface Submission {
   answer: string | null;
   attachment: string | null;
   max_score: string | null;
+  /** The group this work was handed in for, and the group's work a member's copy follows (copies are never graded). */
+  group?: string | null;
+  copied_from?: string | null;
 }
 
 interface AssignmentInfo {
   max_score: string;
   passing_score: string;
   rubric: string | null;
+}
+
+/** The reviews of a piece of work, with who wrote them: for the person who grades it. */
+export function PeerReviewsPanel({ submission }: { submission: string }) {
+  const q = useQuery({ queryKey: ["lms", "peer-reviews", submission], queryFn: () => reviewsOf(submission), staleTime: 30_000, retry: false });
+  const list = q.data ?? [];
+  if (!list.length) return null;
+  return (
+    <details className="lms-earlier">
+      <summary>{t("Peer reviews ({n})", { n: list.length })}</summary>
+      <ul className="lms-history">
+        {list.map((r) => (
+          <li key={r.id}>
+            <strong>{isolate(r.reviewer_name ?? "")}</strong> <Badge tone={r.status === "Done" ? "green" : "neutral"}>{r.status === "Done" ? t("Done") : t("To do")}</Badge>
+            {r.score !== null && <span className="faint"> · {t("Score: {score}", { score: Number(r.score) })}</span>}
+            {r.comment && <Md source={r.comment} />}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** A group's name and members above its work. */
+export function GroupLine({ group }: { group: string }) {
+  const q = useQuery({
+    queryKey: ["lms", "group", group],
+    queryFn: () => api.get<{ group_name: string; members: { learner_name: string | null; learner: string }[] }>(docPath("LmsAssignmentGroup", group)),
+    staleTime: 300_000,
+    retry: false,
+  });
+  if (!q.data) return null;
+  return (
+    <p className="lms-group-line">
+      <strong>{t("Group work: {name}", { name: q.data.group_name })}</strong> <span className="faint">{isolate(q.data.members.map((m) => m.learner_name || m.learner).join(", "))}</span>
+    </p>
+  );
+}
+
+/** One button for each assignment of the course that asks for peer reviews, and a way to the groups of group work. */
+export function AssignTools({ course }: { course: string }) {
+  const q = useQuery({
+    queryKey: ["lms", "assignment-tools", course],
+    queryFn: () => rowsOf<{ id: string; title: string; peer_reviews: number; group_work: boolean }>("LmsAssignment", { filters: JSON.stringify({ course }), fields: "title,peer_reviews,group_work", limit: 200 }),
+    staleTime: 60_000,
+    retry: false,
+  });
+  const [busy, setBusy] = useState<string | null>(null);
+  const list = q.data ?? [];
+  const reviewed = list.filter((a) => a.peer_reviews > 0);
+  const grouped = list.filter((a) => a.group_work);
+  if (!reviewed.length && !grouped.length) return null;
+  const assign = async (a: { id: string; title: string }) => {
+    setBusy(a.id);
+    try {
+      const r = await assignReviews(a.id);
+      toast(t("{assigned} reviews assigned", { assigned: r.assigned }));
+      if (r.short > 0) toast(t("{short} submissions have fewer reviewers than asked: not enough learners have handed in", { short: r.short }), "info");
+    } catch (e) {
+      toast(errorMessage(e), "error");
+    } finally {
+      setBusy(null);
+    }
+  };
+  return (
+    <div className="row lms-assign-tools">
+      {reviewed.map((a) => (
+        <Button key={a.id} loading={busy === a.id} onClick={() => void assign(a)}>
+          {t("Assign peer reviews: {title}", { title: a.title })}
+        </Button>
+      ))}
+      {grouped.length > 0 && (
+        <Link className="btn btn-default btn-md" to="/e/LmsAssignmentGroup">
+          {t("Groups for group work")}
+        </Link>
+      )}
+    </div>
+  );
 }
 
 /** One radio group per criterion: its levels with their points. The choice is {criterion: level}. */
@@ -119,7 +201,9 @@ function GradePanel({ s, position, count, onGraded, onSkip }: { s: Submission; p
           {t("{position} of {count}", { position, count })}
         </span>
       </header>
+      {s.group && <GroupLine group={s.group} />}
       {s.answer ? <Md source={s.answer} /> : <p className="muted">{t("No text, only a file.")}</p>}
+      <PeerReviewsPanel submission={s.id} />
       {s.attachment && (
         <p>
           <a className="btn btn-default btn-md" href={s.attachment} target="_blank" rel="noopener noreferrer">
@@ -245,7 +329,7 @@ export function queueOf(works: Submission[], waiting: WaitingAttempt[], course: 
   const answers: Item[] = waiting
     .filter((w) => w.course.id === course)
     .flatMap((w) => w.questions.map((q) => ({ id: `${w.attempt}:${q}`, at: w.submitted_at, kind: "answer" as const, w, question: q, mine: w.graded_by_me.includes(q) })));
-  const items: Item[] = [...works.map((s) => ({ id: s.id, at: s.submitted_at, kind: "work" as const, s })), ...answers];
+  const items: Item[] = [...works.filter((s) => !s.copied_from).map((s) => ({ id: s.id, at: s.submitted_at, kind: "work" as const, s })), ...answers];
   return items.sort((a, b) => (a.at ?? "9").localeCompare(b.at ?? "9"));
 }
 
@@ -257,7 +341,7 @@ export function Grading({ course }: { course: string }) {
     queryFn: () =>
       rowsOf<Submission>("LmsAssignmentSubmission", {
         filters: JSON.stringify({ course, status: "Submitted" }),
-        fields: "assignment,assignment_title,learner,learner_name,submission_no,submitted_at,late,answer,attachment,max_score",
+        fields: "assignment,assignment_title,learner,learner_name,submission_no,submitted_at,late,answer,attachment,max_score,group,copied_from",
         sort: "submitted_at asc",
         limit: 200,
       }),
@@ -296,9 +380,12 @@ export function Grading({ course }: { course: string }) {
   if (!q.data) return <PageLoading label={t("Loading the work to grade")} />;
   if (!list.length)
     return (
-      <StatePanel kind="empty" title={t("Nothing waits for a grade")}>
-        {t("New work appears here as learners hand it in.")}
-      </StatePanel>
+      <>
+        <AssignTools course={course} />
+        <StatePanel kind="empty" title={t("Nothing waits for a grade")}>
+          {t("New work appears here as learners hand it in.")}
+        </StatePanel>
+      </>
     );
 
   const after = (openable.find((i) => i.id !== current?.id && list.indexOf(i) > at) ?? openable.find((i) => i.id !== current?.id))?.id;
@@ -315,6 +402,7 @@ export function Grading({ course }: { course: string }) {
   const shown = (i: Item) => i.kind === "work" ? (i.s.learner_name || i.s.learner) : (i.w.learner_name ?? "");
   return (
     <div className="lms-grading">
+      <AssignTools course={course} />
       <ul className="lms-queue" aria-label={t("Work to grade")}>
         {list.map((i) => {
           const waitingForOther = i.kind === "answer" && (i.mine || mine.has(i.id));

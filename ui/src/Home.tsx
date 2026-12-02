@@ -15,6 +15,7 @@ import { dueLabel, duration, sessionStart } from "./format";
 import { Glyph, LESSON_LABEL } from "./Glyph";
 import { paths } from "./lesson";
 import { Cover, LearnTabs, ProgressLine, SessionWhere } from "./parts";
+import { ReviewsToDo } from "./Review";
 import type { DueAssignment, EnrolmentDue, MyCourse } from "./types";
 
 const DUE_TONE: Record<DueAssignment["status"], "neutral" | "blue" | "amber" | "red"> = {
@@ -149,6 +150,7 @@ export function Home() {
       ) : (
         <>
           {hero && <Hero c={hero} />}
+          <ReviewsToDo />
           {data.courses.length > 0 && (
             <section aria-label={t("Your courses")}>
               <h2 className="lms-group">{t("Your courses")}</h2>

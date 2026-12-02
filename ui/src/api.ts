@@ -18,6 +18,8 @@ import type {
   GradeBook,
   Announcement,
   PathPage,
+  ReviewPage,
+  ReviewRow,
   Post,
   ReviewedAttempt,
   RubricDef,
@@ -70,6 +72,8 @@ export const keys = {
   waiting: ["lms", "waiting"] as const,
   announcements: (slug: string) => ["lms", "announcements", slug] as const,
   path: (id: string) => ["lms", "path", id] as const,
+  reviews: ["lms", "reviews"] as const,
+  review: (id: string) => ["lms", "review", id] as const,
   rubric: (id: string) => ["lms", "rubric", id] as const,
 };
 
@@ -96,6 +100,14 @@ export const joinPath = (path: string) =>
   act<{ progress: string; status: string; enrolled: unknown[]; already_enrolled: unknown[]; skipped: { course_title: string; reason: string }[]; locked: unknown[] }>("LmsLearningPath", path, "join");
 export const joinWaitlist = (course: string, cohort: string) => act<{ entry: string; position: number }>("LmsCourse", course, "join_waitlist", { cohort });
 export const leaveWaitlist = (course: string, cohort: string) => act<{ left: boolean }>("LmsCourse", course, "leave_waitlist", { cohort });
+export const getReviews = () => api.get<{ reviews: ReviewRow[] }>(app("reviews")).then((r) => r.reviews);
+export const getReview = (id: string) => api.get<ReviewPage>(app(`reviews/${seg(id)}`));
+export const sendReview = (id: string, body: { comment: string; score?: string; rubric?: string }) => act<{ status: string; score: string | null }>("LmsPeerReview", id, "review", body);
+export const assignReviews = (assignment: string) => act<{ assigned: number; submissions: number; short: number }>("LmsAssignment", assignment, "assign_reviews");
+/** What an instructor reads of the reviews of one submission. */
+export interface ReviewOfWork { id: string; reviewer_name: string | null; status: "Assigned" | "Done"; score: string | null; comment: string | null; rubric_result: unknown; done_at: string | null }
+export const reviewsOf = (submission: string) =>
+  rowsOf<ReviewOfWork>("LmsPeerReview", { filters: JSON.stringify({ submission }), fields: "reviewer_name,status,score,comment,rubric_result,done_at", sort: "created_at asc", limit: 20 });
 export const getPath = (id: string) => api.get<PathPage>(app(`paths/${seg(id)}`));
 
 export const completeLesson = (enrollment: string, lesson: string) => act<CompletionSummary>("LmsEnrollment", enrollment, "complete_lesson", { lesson });
