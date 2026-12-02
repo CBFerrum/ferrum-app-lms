@@ -6,7 +6,7 @@
 
 use crate::enrollment::{self, WITHDRAWN};
 use crate::notice::{self, Notice};
-use crate::util::{self, authored_course, b, d, doc_id, elevated, file_id, id, int, is_manager, is_new, load, rows, s, same_email};
+use crate::util::{self, authored_course, b, d, doc_id, elevated, file_id, id, int, is_manager, is_new, load, load_locked, rows, s, same_email};
 use async_trait::async_trait;
 use chrono::NaiveDate;
 use ferrum_domain::util::money;
@@ -42,6 +42,13 @@ impl DocHook for AssignmentHook {
             authored_course(hc.kernel, hc.ctx, hc.tx, course).await?;
         }
         Ok(())
+    }
+
+    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
+        if name != "assign_reviews" {
+            return Ok(None);
+        }
+        Ok(Some(crate::peer::assign(hc.kernel, hc.ctx, hc.tx, doc).await?))
     }
 }
 
@@ -167,13 +174,33 @@ impl DocHook for SubmissionHook {
         if !placed {
             return Err(Error::field("assignment", "is not part of a lesson of its course yet"));
         }
-        let prev = previous(hc.tx, hc.ctx.tenant, assignment_id, enrollment).await?;
+        // The learner's own earlier work (their copies of a group's results included) numbers the next one.
+        let own = previous(hc.tx, hc.ctx.tenant, assignment_id, enrollment).await?;
         let due = enrollment::due_date(&assignment, Some(enrolled_on));
         let today = hc.ctx.today();
-        if let Some(why) = blocked(&assignment, &prev, due, today) {
+        let mut group = None;
+        if b(&assignment, "group_work") {
+            // One piece of work per group: the group's row is locked while a member hands in.
+            let found = crate::group::standing(hc.tx, hc.ctx.tenant, assignment_id, &learner).await?;
+            let Some(g) = found else { return Err(Error::invalid("you are in no group for this assignment: ask your instructor")) };
+            load_locked(hc.kernel, hc.ctx, hc.tx, "LmsAssignmentGroup", g.id).await?;
+            let g = crate::group::standing(hc.tx, hc.ctx.tenant, assignment_id, &learner).await?.unwrap_or(g);
+            if let Some(why) = blocked(&assignment, &g.prev, due, today) {
+                return Err(match &g.last {
+                    Some((st, by, name)) if st == SUBMITTED && !same_email(by, &learner) => {
+                        Error::invalid(format!("your group's work is waiting to be graded: {} handed it in", name.as_deref().unwrap_or(by)))
+                    }
+                    _ => Error::invalid(why),
+                });
+            }
+            group = Some(g.id);
+        } else if let Some(why) = blocked(&assignment, &own, due, today) {
             return Err(Error::invalid(why));
         }
-        let number = prev.iter().map(|p| p.0).max().unwrap_or(0) + 1;
+        if let Some(g) = group {
+            doc.insert("group".into(), json!(g.to_string()));
+        }
+        let number = own.iter().map(|p| p.0).max().unwrap_or(0) + 1;
         for (k, v) in [
             ("course", json!(course.to_string())),
             ("enrollment", json!(enrollment.to_string())),
@@ -199,6 +226,9 @@ impl DocHook for SubmissionHook {
     async fn validate(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
         if hc.ctx.is_system {
             return Ok(());
+        }
+        if id(doc, "copied_from").is_some() {
+            return Err(Error::invalid("this is a copy of your group's result: it is kept with the group's work and cannot be changed"));
         }
         if !is_new(doc) {
             if !same_email(s(doc, "learner").unwrap_or_default(), &hc.ctx.email) && !is_manager(hc.ctx) {
@@ -300,6 +330,9 @@ fn decimal_param(params: &Value, key: &str) -> Result<Option<Decimal>> {
 
 /// `grade {score, feedback?, outcome?: "Graded" | "Needs Revision"}` by the course's instructors.
 async fn grade(k: &Kernel, ctx: &Ctx, tx: &mut Tx, doc: &Doc, params: &Value) -> Result<Value> {
+    if id(doc, "copied_from").is_some() {
+        return Err(Error::invalid("this is a copy of a group's result: grade the group's submission"));
+    }
     let course = authored_course(k, ctx, tx, id(doc, "course").unwrap_or_default()).await?;
     let me = doc_id(doc)?;
     let outcome = params.get("outcome").and_then(Value::as_str).unwrap_or(GRADED);
@@ -362,6 +395,7 @@ async fn grade(k: &Kernel, ctx: &Ctx, tx: &mut Tx, doc: &Doc, params: &Value) ->
             enrollment::record_result(k, ctx, tx, enrollment, lesson, "Assignment").await?;
         }
     }
+    crate::group::copy_grade(k, ctx, tx, &done, &assignment, &course).await?;
     let title = s(&assignment, "title").unwrap_or("your assignment");
     let verdict = match (outcome, passed) {
         (NEEDS_REVISION, _) => "it needs revision — please submit it again".to_string(),
@@ -382,9 +416,9 @@ async fn grade(k: &Kernel, ctx: &Ctx, tx: &mut Tx, doc: &Doc, params: &Value) ->
 /// A learner's standing at an assignment, for the lesson page.
 pub async fn state(k: &Kernel, ctx: &Ctx, tx: &mut Tx, assignment_id: Uuid, enrollment: Uuid, enrolled_on: Option<NaiveDate>) -> Result<Value> {
     let assignment = load(k, ctx, tx, "LmsAssignment", assignment_id).await?;
-    let subs: Vec<(Uuid, Option<String>, i64, String, Option<Decimal>, bool, Option<chrono::DateTime<chrono::Utc>>, bool, Option<String>, Option<Value>)> =
+    let subs: Vec<(Uuid, Option<String>, i64, String, Option<Decimal>, bool, Option<chrono::DateTime<chrono::Utc>>, bool, Option<String>, Option<Value>, bool)> =
         sqlx::query_as(
-            "select id, number, submission_no, status, score, passed, submitted_at, late, feedback, rubric_result from e_lms_assignment_submission \
+            "select id, number, submission_no, status, score, passed, submitted_at, late, feedback, rubric_result, copied_from is not null from e_lms_assignment_submission \
          where tenant_id = $1 and assignment = $2 and enrollment = $3 order by submission_no",
         )
         .bind(ctx.tenant)
@@ -395,17 +429,43 @@ pub async fn state(k: &Kernel, ctx: &Ctx, tx: &mut Tx, assignment_id: Uuid, enro
     let prev: Previous = subs.iter().map(|x| (x.2, x.3.clone(), x.5)).collect();
     let due = enrollment::due_date(&assignment, enrolled_on);
     let today = ctx.today();
-    let why = blocked(&assignment, &prev, due, today);
+    // Group work is the group's: its own earlier work decides whether another may be handed in, and who handed it in.
+    let learner: Option<String> = sqlx::query_scalar("select learner from e_lms_enrollment where tenant_id = $1 and id = $2")
+        .bind(ctx.tenant)
+        .bind(enrollment)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let group =
+        if b(&assignment, "group_work") { crate::group::standing(tx, ctx.tenant, assignment_id, learner.as_deref().unwrap_or_default()).await? } else { None };
+    let why = if b(&assignment, "group_work") {
+        match &group {
+            None => Some("you are in no group for this assignment: ask your instructor".to_string()),
+            Some(g) => blocked(&assignment, &g.prev, due, today).map(|why| match &g.last {
+                Some((st, by, name)) if st == SUBMITTED && !same_email(by, learner.as_deref().unwrap_or_default()) => {
+                    format!("your group's work is waiting to be graded: {} handed it in", name.as_deref().unwrap_or(by))
+                }
+                _ => why,
+            }),
+        }
+    } else {
+        blocked(&assignment, &prev, due, today)
+    };
+    let waiting_by = group.as_ref().and_then(|g| match &g.last {
+        Some((st, by, name)) if st == SUBMITTED && !same_email(by, learner.as_deref().unwrap_or_default()) => Some(name.clone().unwrap_or_else(|| by.clone())),
+        _ => None,
+    });
+    let peers = crate::peer::shown(ctx, tx, &assignment, &subs.iter().map(|x| (x.0, x.3.clone())).collect::<Vec<_>>()).await?;
     Ok(json!({
         "id": assignment_id, "title": assignment.get("title"), "instructions": assignment.get("instructions"),
         "submission_type": assignment.get("submission_type"), "max_score": assignment.get("max_score"), "passing_score": assignment.get("passing_score"),
         "due_date": due.map(|x| x.to_string()), "overdue": due.is_some_and(|x| today > x) && !prev.iter().any(|p| p.2),
         "accept_late": assignment.get("accept_late"), "allow_resubmission": assignment.get("allow_resubmission"), "max_submissions": assignment.get("max_submissions"),
         "passed": prev.iter().any(|p| p.2),
+        "group": group.as_ref().map(|g| json!({"id": g.id, "name": g.name, "members": g.members, "waiting_by": waiting_by})),
         "can_submit": why.is_none(), "reason": why,
-        "submissions": subs.iter().map(|(sid, number, no, status, score, passed, at, late, feedback, rubric)| json!({
+        "submissions": subs.iter().map(|(sid, number, no, status, score, passed, at, late, feedback, rubric, copied)| json!({
             "id": sid, "number": number, "submission_no": no, "status": status, "score": score.map(money), "passed": passed,
-            "submitted_at": at.map(util::ts), "late": late, "feedback": feedback, "rubric": rubric,
+            "submitted_at": at.map(util::ts), "late": late, "feedback": feedback, "rubric": rubric, "peer_reviews": peers.get(sid), "copied": copied,
         })).collect::<Vec<_>>(),
     }))
 }

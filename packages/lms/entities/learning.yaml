@@ -170,13 +170,17 @@
   title_field: assignment_title
   owner_fields: [learner]
   numbering: {template: "SUB-{YYYY}-{seq:6}"}
-  unique: [[assignment, enrollment, submission_no]]
+  # A copy of a group's result (`copied_from`) is one per member: rows with no `copied_from` are distinct to PostgreSQL, so
+  # existing submissions are unaffected by the second key.
+  unique: [[assignment, enrollment, submission_no], [copied_from, enrollment]]
   description: "A learner's work for an assignment. The learner may edit it until it is graded; instructors grade it with the grade action."
   fields:
     - {name: assignment, type: link, to: LmsAssignment, required: true, in_list: true, in_filter: true}
     - {name: assignment_title, type: data, fetch_from: assignment.title, read_only: true}
     - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
     - {name: enrollment, type: link, to: LmsEnrollment, read_only: true, in_filter: true, on_delete: cascade}
+    - {name: group, type: link, to: LmsAssignmentGroup, read_only: true, in_filter: true, on_delete: set_null, description: "The group this work was handed in for"}
+    - {name: copied_from, type: link, to: LmsAssignmentSubmission, read_only: true, on_delete: cascade, description: "The group's submission this member's result was copied from"}
     - {name: learner, type: email, read_only: true, in_list: true, in_filter: true}
     - {name: learner_name, type: data, read_only: true, in_list: true}
     - {name: submission_no, type: int, read_only: true}
@@ -209,8 +213,44 @@
       contract:
         effect: transactional_action
         returns: {type: object, properties: {submission: {type: object}}}
-        completion: "The submission is Graded with its score (from the rubric's levels when the assignment has one) or sent back as Needs Revision; a passing grade completes the assignment's lesson; the learner is told"
+        completion: "The submission is Graded with its score (from the rubric's levels when the assignment has one) or sent back as Needs Revision; a passing grade completes the assignment's lesson; the learner is told, and for group work every member of the group gets the same result"
   list: {columns: [number, assignment_title, learner_name, status, score, passed], sort: created_at desc}
+
+- name: LmsPeerReview
+  label: Peer Review
+  kind: master
+  module: learn
+  title_field: assignment_title
+  owner_fields: [reviewer]
+  unique: [[submission, reviewer]]
+  description: "A learner's review of another learner's submission: assigned by the assignment's Assign Peer Reviews action, done once with the Review action."
+  fields:
+    - {name: submission, type: link, to: LmsAssignmentSubmission, required: true, read_only: true, in_filter: true, on_delete: cascade}
+    - {name: assignment, type: link, to: LmsAssignment, read_only: true, in_list: true, in_filter: true}
+    - {name: assignment_title, type: data, fetch_from: assignment.title, read_only: true, in_list: true}
+    - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
+    - {name: reviewer, type: email, required: true, read_only: true, in_list: true, in_filter: true}
+    - {name: reviewer_name, type: data, read_only: true, in_list: true}
+    - {name: status, type: select, options: [Assigned, Done], default: Assigned, read_only: true, in_list: true, in_filter: true}
+    - {name: score, type: decimal, precision: 2, read_only: true, in_list: true}
+    - {name: rubric_result, type: json, read_only: true, label: Rubric}
+    - {name: comment, type: markdown, max_length: 20000, read_only: true}
+    - {name: assigned_at, type: datetime, read_only: true}
+    - {name: done_at, type: datetime, read_only: true, in_list: true}
+  actions:
+    - name: review
+      label: Review
+      permission: read
+      condition: "doc.status == 'Assigned'"
+      params:
+        - {name: comment, type: text, label: Comment, required: true}
+        - {name: score, type: data, label: Score, description: "Out of the assignment's maximum; not with a rubric"}
+        - {name: rubric, type: text, label: Rubric, description: "With a rubric: the level of each criterion, as {\"criterion\": \"level\"}"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {status: {type: string}, score: {type: string}}}
+        completion: "The review is Done with the reviewer's comment and score; it cannot be changed afterwards"
+  list: {columns: [assignment_title, reviewer_name, status, score, done_at], sort: created_at desc}
 
 - name: LmsCertificate
   label: Certificate

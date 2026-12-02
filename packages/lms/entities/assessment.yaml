@@ -103,10 +103,43 @@
     - {name: allow_resubmission, type: check, label: Allow Resubmission After Failing, default: true, description: "Submissions returned for revision may always be submitted again"}
     - {name: max_submissions, type: int, default: 0, min: 0, max: 100, description: "0 = unlimited"}
     - {name: rubric, type: link, to: LmsRubric, description: "Graded with this rubric: the grader picks a level of each criterion, and the score is the rubric's points out of the maximum score"}
+    - {name: peer_reviews, type: int, default: 0, min: 0, max: 10, label: Peer Reviews per Submission, description: "Each submission is given to this many other learners who handed in; 0 = none"}
+    - {name: peer_anonymous, type: check, default: true, label: Anonymous Reviews, visible_if: "doc.peer_reviews > 0", description: "Reviewers do not see whose work it is, and authors do not see who reviewed it. Instructors see both"}
+    - {name: group_work, type: check, label: Group Work, description: "Handed in by groups: one submission and one grade for the whole group"}
   rules:
     - {name: passing_within_max, check: "doc.passing_score <= doc.max_score", message: "The passing score cannot exceed the maximum score"}
     - {name: one_deadline, check: "doc.due_date == null || doc.due_days == 0", message: "Set either a due date or due days after enrolment, not both"}
+  actions:
+    - name: assign_reviews
+      label: Assign Peer Reviews
+      permission: write
+      condition: "doc.peer_reviews > 0"
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {assigned: {type: integer}, submissions: {type: integer}, short: {type: integer}}}
+        completion: "Every current submission of the assignment has as many reviewers as it asks for, or as many as there are other learners who handed in (short counts those with fewer); running it again assigns only what is missing"
   list: {columns: [title, course, due_date, max_score], sort: title asc}
+
+- name: LmsGroupMember
+  label: Group Member
+  kind: child
+  fields:
+    - {name: learner, type: email, required: true, in_list: true}
+    - {name: learner_name, type: data, read_only: true, in_list: true}
+
+- name: LmsAssignmentGroup
+  label: Assignment Group
+  kind: master
+  module: learn
+  title_field: group_name
+  unique: [[assignment, group_name]]
+  description: "Learners who hand in one piece of work together for a group assignment. A learner is in one group of an assignment."
+  fields:
+    - {name: assignment, type: link, to: LmsAssignment, required: true, in_list: true, in_filter: true, on_delete: cascade}
+    - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
+    - {name: group_name, type: data, required: true, max_length: 140, in_list: true}
+    - {name: members, type: table, of: LmsGroupMember, required: true}
+  list: {columns: [group_name, assignment], sort: group_name asc}
 
 - name: LmsQuestionCategory
   label: Question Category

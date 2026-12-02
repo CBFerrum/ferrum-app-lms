@@ -9,8 +9,8 @@ modules:
     label: Learn
     icon: graduation-cap
     order: 55
-    items: [LmsCourse, LmsChapter, LmsLesson, LmsQuiz, LmsQuestion, LmsQuestionCategory, LmsRubric, LmsAssignment, LmsLearningPath, LmsPathProgress, LmsVenue, LmsCohort, LmsWaitlistEntry, LmsEnrollment, LmsLessonProgress, LmsPackageProgress,
-            LmsQuizAttempt, LmsAssignmentSubmission, LmsCertificate, LmsCategory, LmsLtiTool, LmsSettings, LmsEnrollmentRule, LmsProgramme, LmsGradeItem, LmsGradeEntry, LmsGradingScale, LmsPost, LmsAnnouncement,
+    items: [LmsCourse, LmsChapter, LmsLesson, LmsQuiz, LmsQuestion, LmsQuestionCategory, LmsRubric, LmsAssignment, LmsAssignmentGroup, LmsLearningPath, LmsPathProgress, LmsVenue, LmsCohort, LmsWaitlistEntry, LmsEnrollment, LmsLessonProgress, LmsPackageProgress,
+            LmsQuizAttempt, LmsAssignmentSubmission, LmsPeerReview, LmsCertificate, LmsCategory, LmsLtiTool, LmsSettings, LmsEnrollmentRule, LmsProgramme, LmsGradeItem, LmsGradeEntry, LmsGradingScale, LmsPost, LmsAnnouncement,
             report:lms_course_completion, report:lms_quiz_scores, report:lms_learner_progress, report:lms_overdue_assignments, report:lms_training_status, report:lms_programme_status, report:lms_team_training]
 
 roles:
@@ -30,6 +30,7 @@ roles:
       - {entity: LmsQuestionCategory, read: true, write: true, create: true, delete: true, export: true, import: true}
       - {entity: LmsRubric, read: true, write: true, create: true, delete: true, export: true}
       - {entity: LmsAssignment, read: true, write: true, create: true, delete: true, export: true}
+      - {entity: LmsAssignmentGroup, read: true, write: true, create: true, delete: true}
       - {entity: LmsLearningPath, read: true, write: true, create: true, delete: true}
       - {entity: LmsPathProgress, read: true, delete: true, export: true}
       - {entity: LmsVenue, read: true, write: true, create: true, delete: true, export: true}
@@ -40,6 +41,7 @@ roles:
       - {entity: LmsPackageProgress, read: true, delete: true, export: true}
       - {entity: LmsQuizAttempt, read: true, write: true, delete: true, export: true}
       - {entity: LmsAssignmentSubmission, read: true, write: true, delete: true, export: true}
+      - {entity: LmsPeerReview, read: true, delete: true, export: true}
       - {entity: LmsCertificate, read: true, write: true, export: true}
       - {entity: LmsGradingScale, read: true, write: true, create: true, delete: true}
       - {entity: LmsGradeItem, read: true, write: true, create: true, delete: true, export: true}
@@ -61,6 +63,7 @@ roles:
       - {entity: LmsQuestionCategory, read: true, write: true, create: true}
       - {entity: LmsRubric, read: true, write: true, create: true, delete: true}
       - {entity: LmsAssignment, read: true, write: true, create: true, delete: true}
+      - {entity: LmsAssignmentGroup, read: true, write: true, create: true, delete: true}
       - {entity: LmsLearningPath, read: true, create: true}
       - {entity: LmsLearningPath, write: true, delete: true, if_owner: true}
       - {entity: LmsPathProgress, read: true}
@@ -72,6 +75,7 @@ roles:
       - {entity: LmsPackageProgress, read: true, export: true}
       - {entity: LmsQuizAttempt, read: true, write: true, export: true}
       - {entity: LmsAssignmentSubmission, read: true, write: true, export: true}
+      - {entity: LmsPeerReview, read: true}
       - {entity: LmsCertificate, read: true}
       - {entity: LmsGradingScale, read: true}
       - {entity: LmsGradeItem, read: true, write: true, create: true, delete: true, export: true}
@@ -91,6 +95,7 @@ roles:
       - {entity: LmsPackageProgress, read: true, if_owner: true}
       - {entity: LmsQuizAttempt, read: true, if_owner: true}
       - {entity: LmsAssignmentSubmission, read: true, create: true, write: true, if_owner: true}
+      - {entity: LmsPeerReview, read: true, if_owner: true}
       - {entity: LmsCertificate, read: true, if_owner: true}
   # People outside the workspace who signed themselves up on a course page (docs/builder/portal.md):
   # their own enrolments, progress, attempts, submissions and certificates, the published catalog,
@@ -110,6 +115,7 @@ roles:
       - {entity: LmsPackageProgress, read: true, if_owner: true}
       - {entity: LmsQuizAttempt, read: true, if_owner: true}
       - {entity: LmsAssignmentSubmission, read: true, create: true, write: true, if_owner: true}
+      - {entity: LmsPeerReview, read: true, if_owner: true}
       - {entity: LmsCertificate, read: true, if_owner: true}
 
 seed:
@@ -131,8 +137,30 @@ personal_data:
   - {entity: LmsPost, match: removed_by, erase: [removed_by]}
   - {entity: LmsAnnouncement, match: author, erase: [author, author_name]}
   - {entity: LmsPathProgress, match: learner, erase: [learner, learner_name]}
+  - {entity: LmsAssignmentGroup, match: members.learner, erase: [members]}
+  - {entity: LmsPeerReview, match: reviewer, erase: [reviewer, reviewer_name, comment]}
   - {entity: LmsWaitlistEntry, match: learner, erase: [learner, learner_name]}
 messages:
+  - key: lms.group_work_graded
+    label: Your group's work was graded
+    entity: LmsAssignmentSubmission
+    category: operational
+    channels: [inapp, email]
+    values: [course_title]
+    languages:
+      en:
+        email: {subject: "Your group's work was graded: {{ doc.assignment_title }}", body: "<p>Your group's work for {{ doc.assignment_title }} in {{ values.course_title }} was graded.</p>"}
+        inapp: {title: "Your group's work was graded: {{ doc.assignment_title }}", text: "The result is in your grades for {{ values.course_title }}"}
+  - key: lms.peer_review_assigned
+    label: Work to review
+    entity: LmsPeerReview
+    category: operational
+    channels: [inapp, email]
+    values: [course_title]
+    languages:
+      en:
+        email: {subject: "Work to review: {{ doc.assignment_title }}", body: "<p>You have a submission to review in {{ values.course_title }}.</p>"}
+        inapp: {title: "Work to review: {{ doc.assignment_title }}", text: "You have a submission to review in {{ values.course_title }}"}
   - key: lms.waitlist_place
     label: A place opened in a cohort you waited for
     entity: LmsWaitlistEntry

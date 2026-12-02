@@ -4606,3 +4606,331 @@ async fn venues() {
     assert_eq!(mine["upcoming_sessions"][0]["venue"]["name"], json!("Hall"), "{mine}");
     assert_eq!(mine["upcoming_sessions"][0]["venue"]["room"], json!("A1"));
 }
+
+// ───────────────────────────── lms-10: peer review of assignments ─────────────────────────────
+
+#[test]
+fn peer_review_of_assignments() {
+    run(peers());
+}
+
+async fn peers() {
+    use ferrum_kernel::capability::Invocation;
+    let t = boot("peers", vec![], &[], |_| {}).await;
+    let teacher = t.user("teacher@peers.test", "Tara Teacher", "Instructor").await;
+    let mut who = Vec::new();
+    for n in 1..=6 {
+        who.push(t.user(&format!("l{n}@peers.test"), &format!("Learner {n}"), "Learner").await);
+    }
+    let mail = |n: usize| format!("l{n}@peers.test");
+    let (course, _) = course_of(&t, &teacher, "Writing", 1, json!({})).await;
+    let rubric = uid(&t
+        .insert(
+            &teacher,
+            "LmsRubric",
+            json!({"title": "Essay", "course": course.to_string(), "criteria": [{"criterion": "Argument"}, {"criterion": "Style"}],
+                "levels": [{"criterion": "Argument", "level": "Strong", "points": "6"}, {"criterion": "Argument", "level": "Weak", "points": "2"},
+                           {"criterion": "Style", "level": "Clear", "points": "4"}, {"criterion": "Style", "level": "Muddled", "points": "1"}]}),
+        )
+        .await);
+    let work = uid(&t
+        .insert(&teacher, "LmsAssignment", json!({"title": "Essay", "course": course.to_string(), "peer_reviews": 2, "rubric": rubric.to_string()}))
+        .await);
+    let (_, lessons) = t.chapter(&teacher, course, "Work", &[json!({"title": "Essay", "lesson_type": "Assignment", "assignment": work.to_string()})]).await;
+    let all: Vec<String> = (1..=5).map(mail).collect();
+    enrol(&t, &teacher, course, &all.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    // Four hand in, the first with a file.
+    let pdf = t.k.store_file(&who[0], None, "essay.pdf", "application/pdf", b"%PDF-1.4 essay of one").await.unwrap();
+    let mut subs = HashMap::new();
+    for n in 1..=4 {
+        let mut v = json!({"assignment": work.to_string(), "answer": format!("Essay of {n}")});
+        if n == 1 {
+            v["attachment"] = pdf["url"].clone();
+        }
+        subs.insert(mail(n), uid(&t.insert(&who[n - 1], "LmsAssignmentSubmission", v).await));
+    }
+    let reviews = || async { t.list(&t.admin, "LmsPeerReview", json!({"assignment": work.to_string()})).await.unwrap() };
+
+    // 1 and 2. Spread evenly, never to the author.
+    let ran = t.act(&teacher, "LmsAssignment", work, "assign_reviews", json!({})).await;
+    assert_eq!((ran["assigned"].clone(), ran["submissions"].clone(), ran["short"].clone()), (json!(8), json!(4), json!(0)), "{ran}");
+    let list = reviews().await;
+    let by_submission = |sub: Uuid| list.iter().filter(|r| r["submission"] == json!(sub.to_string())).count();
+    let mut todo: HashMap<String, usize> = HashMap::new();
+    for r in &list {
+        let own = subs.iter().find(|(_, s)| r["submission"] == json!(s.to_string())).unwrap().0.clone();
+        assert_ne!(r["reviewer"].as_str().unwrap(), own, "nobody reviews their own work");
+        *todo.entry(r["reviewer"].as_str().unwrap().to_string()).or_default() += 1;
+    }
+    assert!((1..=4).all(|n| todo[&mail(n)] == 2), "{todo:?}");
+    assert!(subs.values().all(|s| by_submission(*s) == 2));
+    drain(&t.k).await;
+    assert_eq!(t.notes(&who[1], "Work to review: Essay").await, 1, "told once");
+
+    // 3. A fifth hands in; the rerun adds only what is missing.
+    subs.insert(mail(5), uid(&t.insert(&who[4], "LmsAssignmentSubmission", json!({"assignment": work.to_string(), "answer": "Essay of 5"})).await));
+    let again = t.act(&teacher, "LmsAssignment", work, "assign_reviews", json!({})).await;
+    assert_eq!((again["assigned"].clone(), again["short"].clone()), (json!(2), json!(0)), "{again}");
+    let list = reviews().await;
+    assert_eq!(list.len(), 10);
+    let pairs: BTreeSet<(String, String)> = list.iter().map(|r| (r["submission"].as_str().unwrap().into(), r["reviewer"].as_str().unwrap().into())).collect();
+    assert_eq!(pairs.len(), 10, "no pair twice");
+    assert_eq!(t.act(&teacher, "LmsAssignment", work, "assign_reviews", json!({})).await["assigned"], json!(0), "a third run adds nothing");
+    // Few submissions: fewer reviewers than asked, and the shortfall is said.
+    let small = uid(&t.insert(&teacher, "LmsAssignment", json!({"title": "Small", "course": course.to_string(), "peer_reviews": 2})).await);
+    t.chapter(&teacher, course, "More", &[json!({"title": "Small", "lesson_type": "Assignment", "assignment": small.to_string()})]).await;
+    for n in 1..=2 {
+        t.insert(&who[n - 1], "LmsAssignmentSubmission", json!({"assignment": small.to_string(), "answer": "x"})).await;
+    }
+    let ran = t.act(&teacher, "LmsAssignment", small, "assign_reviews", json!({})).await;
+    assert_eq!((ran["assigned"].clone(), ran["short"].clone()), (json!(2), json!(2)), "{ran}");
+    // Only the course's instructors run it; an assignment that asks for none refuses.
+    assert!(t.try_act(&who[0], "LmsAssignment", work, "assign_reviews", json!({})).await.is_err());
+    let none = uid(&t.insert(&teacher, "LmsAssignment", json!({"title": "None", "course": course.to_string()})).await);
+    assert!(t.try_act(&teacher, "LmsAssignment", none, "assign_reviews", json!({})).await.is_err());
+
+    // 4. A reviewer reads only the work given to them, anonymously unless the assignment says otherwise.
+    let first = subs[&mail(1)];
+    let on_first = list.iter().find(|r| r["submission"] == json!(first.to_string())).unwrap();
+    let (rid, reviewer) = (uid(on_first), on_first["reviewer"].as_str().unwrap().to_string());
+    let reviewer_ctx = who.iter().find(|w| w.email == reviewer).unwrap().clone();
+    let outsider = who.iter().find(|w| w.email != reviewer && w.email != mail(1)).unwrap().clone();
+    let page = t.page(Some(&reviewer_ctx), &format!("reviews/{rid}")).await;
+    assert_eq!(page["work"]["answer"], json!("Essay of 1"));
+    assert!(page["work"]["author_name"].is_null(), "{page}");
+    assert_eq!(page["assignment"]["rubric"]["title"], json!("Essay"));
+    assert_eq!(page["work"]["file"], json!(format!("/api/app/lms/reviews/{rid}/file")));
+    let file = served(&t.k, t.tenant, t.call(Some(&reviewer_ctx), "GET", &format!("reviews/{rid}/file")).await.expect("the file")).await;
+    assert_eq!((file.status, file.body.clone()), (200, b"%PDF-1.4 essay of one".to_vec()));
+    assert!(t.page(Some(&reviewer_ctx), "reviews").await["reviews"].as_array().unwrap().iter().any(|r| r["id"] == json!(rid.to_string())));
+    for who_ in [&outsider, &who[0]] {
+        assert!(t.call(Some(who_), "GET", &format!("reviews/{rid}")).await.is_err(), "{}", who_.email);
+        assert!(t.call(Some(who_), "GET", &format!("reviews/{rid}/file")).await.is_err(), "{}", who_.email);
+    }
+    t.update(&teacher, "LmsAssignment", work, json!({"peer_anonymous": false})).await;
+    assert_eq!(t.page(Some(&reviewer_ctx), &format!("reviews/{rid}")).await["work"]["author_name"], json!("Learner 1"));
+    t.update(&teacher, "LmsAssignment", work, json!({"peer_anonymous": true})).await;
+
+    // 5. A review is done once, with the rubric's score; nobody else does it, and it needs words.
+    let before = t.get("LmsAssignmentSubmission", first).await;
+    assert!(
+        field_error(
+            t.try_act(&reviewer_ctx, "LmsPeerReview", rid, "review", json!({"comment": "  ", "rubric": {"Argument": "Strong", "Style": "Clear"}})).await,
+            "comment"
+        )
+        .contains("required")
+    );
+    assert!(field_error(t.try_act(&reviewer_ctx, "LmsPeerReview", rid, "review", json!({"comment": "Good"})).await, "rubric").contains("level"));
+    assert!(
+        t.try_act(&outsider, "LmsPeerReview", rid, "review", json!({"comment": "Mine now", "rubric": {"Argument": "Strong", "Style": "Clear"}})).await.is_err()
+    );
+    let done =
+        t.act(&reviewer_ctx, "LmsPeerReview", rid, "review", json!({"comment": "Clear argument.", "rubric": {"Argument": "Strong", "Style": "Clear"}})).await;
+    assert_eq!((done["status"].clone(), dec(&done["score"])), (json!("Done"), n("100")), "{done}");
+    assert!(
+        t.try_act(&reviewer_ctx, "LmsPeerReview", rid, "review", json!({"comment": "Again", "rubric": {"Argument": "Weak", "Style": "Muddled"}}))
+            .await
+            .is_err(),
+        "once"
+    );
+    // Nobody types a review in.
+    assert!(t.try_insert(&reviewer_ctx, "LmsPeerReview", json!({"submission": first.to_string(), "reviewer": reviewer})).await.is_err());
+    assert!(t.try_update(&reviewer_ctx, "LmsPeerReview", rid, json!({"comment": "changed"})).await.is_err());
+
+    // 6. A review changes no grade.
+    let after = t.get("LmsAssignmentSubmission", first).await;
+    for f in ["status", "score", "passed", "feedback", "graded_by"] {
+        assert_eq!(before[f], after[f], "{f}");
+    }
+
+    // 7. The author sees the reviews after the grade, without names when anonymous.
+    let page = t.page(Some(&who[0]), &format!("lessons/{}", lessons[0])).await;
+    let reviews_seen = &page["assignment"]["submissions"][0]["peer_reviews"];
+    assert_eq!(
+        (reviews_seen["asked"].clone(), reviews_seen["done"].clone(), reviews_seen["shown"].as_array().unwrap().len()),
+        (json!(2), json!(1), 0),
+        "{reviews_seen}"
+    );
+    t.act(&teacher, "LmsAssignmentSubmission", first, "grade", json!({"rubric": {"Argument": "Weak", "Style": "Clear"}})).await;
+    let page = t.page(Some(&who[0]), &format!("lessons/{}", lessons[0])).await;
+    let shown = &page["assignment"]["submissions"][0]["peer_reviews"]["shown"];
+    assert_eq!(shown.as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown[0]["comment"], json!("Clear argument."));
+    assert!(shown[0]["reviewer_name"].is_null(), "anonymous: no name");
+    t.update(&teacher, "LmsAssignment", work, json!({"peer_anonymous": false})).await;
+    let page = t.page(Some(&who[0]), &format!("lessons/{}", lessons[0])).await;
+    assert!(page["assignment"]["submissions"][0]["peer_reviews"]["shown"][0]["reviewer_name"].is_string());
+
+    // 8. Both operations go through the gate.
+    let inv = |key: &str| Invocation::new("lms.lms_assignment.assign_reviews", json!({"id": work})).key(key);
+    assert!(!t.k.invoke(&teacher, inv("r1")).await.expect("assigned").repeated);
+    assert!(t.k.invoke(&teacher, inv("r1")).await.expect("repeat").repeated);
+    let second = list.iter().find(|r| r["submission"] != json!(first.to_string()) && r["reviewer"].as_str() == Some(&reviewer)).map(uid);
+    if let Some(second) = second {
+        let rv = Invocation::new(
+            "lms.lms_peer_review.review",
+            json!({"id": second, "params": {"comment": "Fine", "rubric": {"Argument": "Weak", "Style": "Clear"}}}),
+        )
+        .key("v1");
+        assert!(!t.k.invoke(&reviewer_ctx, rv.clone()).await.expect("reviewed").repeated);
+        assert!(t.k.invoke(&reviewer_ctx, rv).await.expect("repeat").repeated);
+    }
+
+    // 9. Erasing a reviewer blanks their words.
+    t.k.erase_personal_data(&t.admin, &reviewer, "his request").await.expect("erasure");
+    assert_eq!(
+        t.count("select count(*) from e_lms_peer_review x where x.tenant_id = $1 and x.assignment = $2 and x::text ilike '%' || $3 || '%'", work, &reviewer)
+            .await,
+        0
+    );
+}
+
+// ───────────────────────────── lms-12: group assignments ─────────────────────────────
+
+/// A group assignment placed in a lesson of the course: (assignment, lesson).
+async fn group_assignment(t: &T, teacher: &Ctx, course: Uuid, title: &str, extra: Value) -> (Uuid, Uuid) {
+    let mut v = json!({"title": title, "course": course.to_string(), "group_work": true});
+    v.as_object_mut().unwrap().extend(extra.as_object().cloned().unwrap_or_default());
+    let a = uid(&t.insert(teacher, "LmsAssignment", v).await);
+    let (_, lessons) =
+        t.chapter(teacher, course, title, &[json!({"title": title, "lesson_type": "Assignment", "assignment": a.to_string(), "required": false})]).await;
+    (a, lessons[0])
+}
+
+#[test]
+fn group_assignments() {
+    run(groups());
+}
+
+async fn groups() {
+    let t = boot("groups", vec![], &[], |_| {}).await;
+    let teacher = t.user("teacher@groups.test", "Tara Teacher", "Instructor").await;
+    let mut who = Vec::new();
+    for n in 1..=5 {
+        who.push(t.user(&format!("l{n}@groups.test"), &format!("Learner {n}"), "Learner").await);
+    }
+    let outsider = t.user("out@groups.test", "Olga Out", "Learner").await;
+    let mail = |n: usize| format!("l{n}@groups.test");
+    let (course, _) = course_of(&t, &teacher, "Teamwork", 1, json!({})).await;
+    let slug = t.get("LmsCourse", course).await["slug"].as_str().unwrap().to_string();
+    let all: Vec<String> = (1..=5).map(mail).collect();
+    enrol(&t, &teacher, course, &all.iter().map(String::as_str).collect::<Vec<_>>()).await;
+    let (project, lesson) = group_assignment(&t, &teacher, course, "Project", json!({})).await;
+    let group = |name: &str, members: &[usize]| json!({"assignment": project.to_string(), "group_name": name, "members": members.iter().map(|m| json!({"learner": mail(*m)})).collect::<Vec<_>>()});
+
+    // 1. A learner is in one group of an assignment, also when two groups are saved at once.
+    let a = uid(&t.insert(&teacher, "LmsAssignmentGroup", group("Alpha", &[1, 2])).await);
+    t.insert(&teacher, "LmsAssignmentGroup", group("Beta", &[3])).await;
+    assert!(field_error(t.try_insert(&teacher, "LmsAssignmentGroup", group("Gamma", &[2, 4])).await, "learner").contains("Alpha"));
+    let make = |name: &'static str| {
+        let (k, teacher, v) = (t.k.clone(), teacher.clone(), group(name, &[4]));
+        async move { k.insert(&teacher, "LmsAssignmentGroup", obj(v)).await }
+    };
+    let (x, y) = tokio::join!(tokio::spawn(make("Race A")), tokio::spawn(make("Race B")));
+    assert_eq!([x.unwrap().is_ok(), y.unwrap().is_ok()].iter().filter(|o| **o).count(), 1, "one group takes the learner");
+
+    // 2. Only enrolled learners are grouped, and only authors group.
+    let stranger = json!({"assignment": project.to_string(), "group_name": "Delta", "members": [{"learner": "out@groups.test"}]});
+    assert!(field_error(t.try_insert(&teacher, "LmsAssignmentGroup", stranger).await, "learner").contains("not enrolled"));
+    assert!(t.try_insert(&who[0], "LmsAssignmentGroup", group("Mine", &[5])).await.is_err(), "a learner does not group");
+    let plain = uid(&t.insert(&teacher, "LmsAssignment", json!({"title": "Solo", "course": course.to_string()})).await);
+    assert!(
+        field_error(
+            t.try_insert(&teacher, "LmsAssignmentGroup", json!({"assignment": plain.to_string(), "group_name": "X", "members": [{"learner": mail(5)}]})).await,
+            "assignment"
+        )
+        .contains("not group work")
+    );
+    let _ = &outsider;
+
+    // 4. A learner without a group cannot hand in.
+    let ungrouped = err(t.try_insert(&who[4], "LmsAssignmentSubmission", json!({"assignment": project.to_string(), "answer": "mine"})).await);
+    assert!(ungrouped.to_string().contains("no group"), "{ungrouped:?}");
+    assert_eq!(t.page(Some(&who[4]), &format!("lessons/{lesson}")).await["assignment"]["can_submit"], json!(false));
+
+    // 3. One member hands in for the group; the others are told who did.
+    let sub = uid(&t.insert(&who[0], "LmsAssignmentSubmission", json!({"assignment": project.to_string(), "answer": "Our project"})).await);
+    assert_eq!(t.get("LmsAssignmentSubmission", sub).await["group"], json!(a.to_string()));
+    let second = err(t.try_insert(&who[1], "LmsAssignmentSubmission", json!({"assignment": project.to_string(), "answer": "Also ours"})).await);
+    assert!(second.to_string().contains("waiting to be graded") && second.to_string().contains("Learner 1"), "{second:?}");
+    let mate = t.page(Some(&who[1]), &format!("lessons/{lesson}")).await;
+    assert_eq!(mate["assignment"]["group"]["name"], json!("Alpha"));
+    assert_eq!(mate["assignment"]["group"]["waiting_by"], json!("Learner 1"));
+    assert_eq!(mate["assignment"]["can_submit"], json!(false));
+    // Two members at once, in another assignment: one piece of work.
+    let (race_work, _) = group_assignment(&t, &teacher, course, "Race work", json!({})).await;
+    t.insert(
+        &teacher,
+        "LmsAssignmentGroup",
+        json!({"assignment": race_work.to_string(), "group_name": "Pair", "members": [{"learner": mail(3)}, {"learner": mail(4)}]}),
+    )
+    .await;
+    let hand = |n: usize| {
+        let (k, ctx) = (t.k.clone(), who[n].clone());
+        async move { k.insert(&ctx, "LmsAssignmentSubmission", obj(json!({"assignment": race_work.to_string(), "answer": format!("From {n}")}))).await }
+    };
+    let (x, y) = tokio::join!(tokio::spawn(hand(2)), tokio::spawn(hand(3)));
+    let (x, y) = (x.unwrap(), y.unwrap());
+    assert_eq!([x.is_ok(), y.is_ok()].iter().filter(|o| **o).count(), 1, "{x:?} {y:?}");
+    assert_eq!(t.count("select count(*) from e_lms_assignment_submission where tenant_id = $1 and assignment = $2 and $3 = $3", race_work, "").await, 1);
+
+    // 5. The grade reaches every member: a Graded row of their own, their lesson, a message each.
+    let graded = t.act(&teacher, "LmsAssignmentSubmission", sub, "grade", json!({"score": "80", "feedback": "Well done together"})).await;
+    assert_eq!(graded["submission"]["status"], json!("Graded"));
+    let copy = t.list(&t.admin, "LmsAssignmentSubmission", json!({"learner": mail(2), "assignment": project.to_string()})).await.unwrap();
+    assert_eq!(copy.len(), 1);
+    assert_eq!(
+        (copy[0]["status"].clone(), dec(&copy[0]["score"]), copy[0]["passed"].clone(), copy[0]["copied_from"].clone()),
+        (json!("Graded"), n("80"), json!(true), json!(sub.to_string()))
+    );
+    assert_eq!(copy[0]["feedback"], json!("Well done together"));
+    assert!(copy[0]["answer"].is_null(), "the work stays on the group's submission");
+    let progress = t.list(&t.admin, "LmsLessonProgress", json!({"learner": mail(2), "lesson": lesson.to_string()})).await.unwrap();
+    assert_eq!(progress.len(), 1, "her lesson is completed");
+    drain(&t.k).await;
+    assert_eq!(t.notes(&who[1], "Your group's work was graded").await, 1);
+    assert_eq!(t.notes(&who[0], "Assignment graded").await, 1);
+    assert_eq!(t.notes(&who[0], "Your group's work was graded").await, 0, "the author keeps the usual notice");
+    let page = t.page(Some(&who[1]), &format!("lessons/{lesson}")).await;
+    assert_eq!(page["assignment"]["submissions"][0]["copied"], json!(true));
+    assert_eq!(page["assignment"]["passed"], json!(true));
+
+    // 6. A regrade updates the copies and makes no new ones.
+    t.act(&teacher, "LmsAssignmentSubmission", sub, "grade", json!({"score": "90"})).await;
+    let copy = t.list(&t.admin, "LmsAssignmentSubmission", json!({"learner": mail(2), "assignment": project.to_string()})).await.unwrap();
+    assert_eq!((copy.len(), dec(&copy[0]["score"])), (1, n("90")));
+
+    // 7. A copy is not graded or edited.
+    let copy_id = uid(&copy[0]);
+    assert!(err(t.try_act(&teacher, "LmsAssignmentSubmission", copy_id, "grade", json!({"score": "10"})).await).to_string().contains("group's submission"));
+    assert!(t.try_update(&who[1], "LmsAssignmentSubmission", copy_id, json!({"answer": "mine now"})).await.is_err());
+    assert!(t.try_update(&teacher, "LmsAssignmentSubmission", copy_id, json!({"score": "100"})).await.is_err());
+    // A group that has handed in is not deleted.
+    assert!(t.k.delete(&teacher, "LmsAssignmentGroup", a, None).await.is_err());
+
+    // 8. Sent back for revision, any member may hand in again.
+    let winner = if x.is_ok() { 2 } else { 3 };
+    let first = t.list(&t.admin, "LmsAssignmentSubmission", json!({"assignment": race_work.to_string()})).await.unwrap().remove(0);
+    t.act(&teacher, "LmsAssignmentSubmission", uid(&first), "grade", json!({"outcome": "Needs Revision", "feedback": "Again"})).await;
+    let other = 5 - winner; // index 2 <-> 3
+    let again = t.try_insert(&who[other], "LmsAssignmentSubmission", json!({"assignment": race_work.to_string(), "answer": "Second try"})).await;
+    assert!(again.is_ok(), "{again:?}");
+
+    // 10. Peer reviewers are never teammates, and copies are not reviewed.
+    let (reviewed, _) = group_assignment(&t, &teacher, course, "Reviewed", json!({"peer_reviews": 1})).await;
+    for (name, members) in [("A", vec![1, 2]), ("B", vec![3, 4]), ("C", vec![5])] {
+        t.insert(&teacher, "LmsAssignmentGroup", json!({"assignment": reviewed.to_string(), "group_name": name, "members": members.iter().map(|m| json!({"learner": mail(*m)})).collect::<Vec<_>>()})).await;
+    }
+    let mut subs = Vec::new();
+    for n in [1, 3, 5] {
+        subs.push(uid(&t.insert(&who[n - 1], "LmsAssignmentSubmission", json!({"assignment": reviewed.to_string(), "answer": format!("Group of {n}")})).await));
+    }
+    t.act(&teacher, "LmsAssignmentSubmission", subs[0], "grade", json!({"score": "50"})).await;
+    let ran = t.act(&teacher, "LmsAssignment", reviewed, "assign_reviews", json!({})).await;
+    assert_eq!((ran["submissions"].clone(), ran["assigned"].clone()), (json!(3), json!(3)), "the copy is not counted: {ran}");
+    for r in t.list(&t.admin, "LmsPeerReview", json!({"assignment": reviewed.to_string()})).await.unwrap() {
+        assert_ne!(r["reviewer"], json!(mail(2)), "a teammate who did not hand in reviews nothing");
+        assert!(subs.iter().any(|s| r["submission"] == json!(s.to_string())), "only the groups' own work is reviewed");
+    }
+    let _ = &slug;
+}

@@ -24,6 +24,7 @@ mod discussion;
 mod enrollment;
 mod gradebook;
 mod grading;
+mod group;
 mod keys;
 mod live;
 mod lti;
@@ -31,6 +32,7 @@ mod media;
 mod notice;
 mod path;
 mod payments;
+mod peer;
 mod quiz;
 mod reports;
 mod rules;
@@ -89,6 +91,8 @@ pub fn register(hooks: &mut HookRegistry) {
         .register("LmsCourse", Arc::new(announce::AnnounceHook))
         .register("LmsAnnouncement", Arc::new(announce::NoticeHook))
         .register("LmsAssignmentSubmission", Arc::new(assignment::SubmissionHook))
+        .register("LmsPeerReview", Arc::new(peer::PeerReviewHook))
+        .register("LmsAssignmentGroup", Arc::new(group::GroupHook))
         .register("LmsEnrollment", Arc::new(enrollment::EnrollmentHook))
         .register("LmsLessonProgress", Arc::new(enrollment::ProgressHook))
         .register("LmsPackageProgress", Arc::new(scorm::ProgressHook))

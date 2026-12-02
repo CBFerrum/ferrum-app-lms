@@ -609,6 +609,12 @@ async fn signed_in(k: &Kernel, user: &Ctx, req: &SiteRequest, path: &[&str]) -> 
             let (lesson, thread) = (id_param("lesson")?, id_param("thread")?);
             json_response(&crate::discussion::page(k, user, &mut tx, &course, lesson, thread).await?, "no-store")
         }
+        ["reviews"] => json_response(&crate::peer::mine(user, &mut tx).await?, "no-store"),
+        ["reviews", review] => json_response(&crate::peer::work(k, user, &mut tx, uuid(review)?).await?.0, "no-store"),
+        ["reviews", review, "file"] => {
+            let (_, submission) = crate::peer::work(k, user, &mut tx, uuid(review)?).await?;
+            return send_file(k, user, &submission).await;
+        }
         ["paths", path] => json_response(&crate::path::page(k, user, &mut tx, uuid(path)?).await?, "no-store"),
         ["courses", slug, "announcements"] => {
             let course = course_by_slug(k, user, &mut tx, slug).await?.ok_or_else(|| not_found("course"))?;
