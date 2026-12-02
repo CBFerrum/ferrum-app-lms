@@ -2519,7 +2519,7 @@ async fn boot_with(
     reset(&db).await;
     ferrum_kernel::vault::open(&db, opener(&url), false).await.expect("the vault");
     let mut packages = ferrum_domain::packages().expect("platform packages");
-    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_payments"));
+    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_payments" && p.name() != "lms_hr"));
     packages.extend(extra);
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
@@ -2901,6 +2901,29 @@ async fn rules_for_users() {
 }
 
 /// A workspace with Learn and the HR app (and a company to employ people in).
+/// Learn with HR registered as an app and the Learn and People connector installed: what a completed course asks of HR
+/// goes through the gate. `uses` replaces the version range the connector declares for HR's operations.
+async fn boot_hr_linked(slug: &str, versions: Option<&str>) -> (T, Uuid) {
+    let mut extra = ferrum_app_erp::packages().expect("ERP's packages");
+    extra.extend(ferrum_app_hr::packages().expect("HR's packages"));
+    extra.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() == "lms_hr").map(|mut p| {
+        if let Some(v) = versions {
+            p.manifest.uses.iter_mut().for_each(|u| u.version = v.to_string());
+        }
+        p
+    }));
+    let t = boot(slug, extra, &["hr", "lms_hr"], |h| {
+        h.app("erp", &[], ferrum_app_erp::register);
+        h.own("erp", &ferrum_app_erp::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
+        h.app("hr", &[], ferrum_app_hr::register);
+        h.own("hr", &ferrum_app_hr::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
+    })
+    .await;
+    let inr = t.list(&t.admin, "Currency", json!({"code": "INR"})).await.unwrap().remove(0);
+    let company = uid(&t.insert(&t.admin, "Company", json!({"company_name": "Acme Works", "abbr": "AW", "default_currency": inr["id"]})).await);
+    (t, company)
+}
+
 async fn boot_hr(slug: &str) -> (T, Uuid) {
     let mut extra = ferrum_app_erp::packages().expect("ERP's packages");
     extra.extend(ferrum_app_hr::packages().expect("HR's packages"));
@@ -3107,7 +3130,7 @@ fn my_teams_training() {
 /// course lands on the employee's HR training record. Without HR only LMS managers run it.
 async fn team() {
     use chrono::Duration;
-    let (t, company) = boot_hr("team").await;
+    let (t, company) = boot_hr_linked("team", None).await;
     let manager = t.user("manager@team.test", "Mona Manager", "LMS Manager").await;
     let mut who = HashMap::new();
     for n in ["maya", "esha", "omar", "pia", "olga", "zoe", "sam"] {
@@ -4933,4 +4956,120 @@ async fn groups() {
         assert!(subs.iter().any(|s| r["submission"] == json!(s.to_string())), "only the groups' own work is reviewed");
     }
     let _ = &slug;
+}
+
+// ───────────────────────────── lms-13: completions reach HR through its operation ─────────────────────────────
+
+#[test]
+fn completions_reach_hr_through_its_operation() {
+    run(people());
+}
+
+async fn people() {
+    use chrono::Duration;
+    let (t, company) = boot_hr_linked("people", None).await;
+    let manager = t.user("manager@people.test", "Mona Manager", "LMS Manager").await;
+    let today = manager.today();
+    let mut who = HashMap::new();
+    for n in ["asha", "ben", "chen"] {
+        who.insert(n, t.user(&format!("{n}@people.test"), n, "Learner").await);
+    }
+    let email = |n: &str| format!("{n}@people.test");
+    // Asha and Ben are employees; Chen is not.
+    let mut employees = HashMap::new();
+    for n in ["asha", "ben"] {
+        employees.insert(
+            n,
+            uid(&t
+                .insert(&t.admin, "Employee", json!({"first_name": n, "company": company.to_string(), "date_of_joining": "2024-06-01", "user": email(n)}))
+                .await),
+        );
+    }
+    let (course, lessons) =
+        course_of(&t, &manager, "Data Protection", 1, json!({"issue_certificate": true, "certificate_valid_days": 30, "recertify_before_days": 5})).await;
+    let made = enrol(&t, &manager, course, &[&email("asha"), &email("ben"), &email("chen")]).await;
+    let records = |n: &str| {
+        let (t, e) = (&t, employees[n]);
+        async move { t.list(&t.admin, "TrainingRecord", json!({"employee": e.to_string()})).await.unwrap() }
+    };
+
+    // 1. A completed course is one training record, made by HR's operation, with a receipt of Learn's call.
+    finish(&t, &who["asha"], made[&email("asha")], &lessons).await;
+    let mine = records("asha").await;
+    assert_eq!(mine.len(), 1);
+    assert_eq!((mine[0]["program_name"].clone(), mine[0]["source"].clone()), (json!("Data Protection"), json!(format!("lms:{}", made[&email("asha")]))));
+    assert_eq!((mine[0]["completed_on"].clone(), mine[0]["valid_until"].clone()), (json!(today.to_string()), json!((today + Duration::days(30)).to_string())));
+    let receipts: Vec<_> = receipts_of(&t).await.into_iter().filter(|r| r.1 == "hr.employee.record_training").collect();
+    assert_eq!(receipts.len(), 1, "{receipts:?}");
+    assert_eq!(receipts[0].0.as_deref(), Some("lms"), "the call is Learn's");
+
+    // 2. Completing again records nothing more.
+    for _ in 0..2 {
+        ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    }
+    assert_eq!(records("asha").await.len(), 1);
+
+    // 4. Someone who is not an employee completes without a record.
+    finish(&t, &who["chen"], made[&email("chen")], &lessons).await;
+    assert_eq!(t.get("LmsEnrollment", made[&email("chen")]).await["status"], json!("Completed"));
+    assert_eq!(t.list(&t.admin, "TrainingRecord", json!({})).await.unwrap().len(), 1, "only Asha's");
+
+    // 3. A recertification is its own record.
+    finish(&t, &who["ben"], made[&email("ben")], &lessons).await;
+    ferrum_app_lms::maintenance_at(&t.k, t.tenant, noon(today + Duration::days(26))).await.unwrap();
+    let again = t.list(&t.admin, "LmsEnrollment", json!({"course": course.to_string(), "learner": email("ben")})).await.unwrap();
+    assert_eq!(again.len(), 2, "recertified");
+    let next = again.iter().find(|e| e["status"] == json!("Active")).map(uid).expect("the new enrolment");
+    finish(&t, &who["ben"], next, &lessons).await;
+    assert_eq!(records("ben").await.len(), 2);
+
+    // 9. Learn names no HR table.
+    let source = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/src/enrollment.rs")).unwrap();
+    for table in ["TrainingRecord", "TrainingProgram", "\"Employee\""] {
+        assert!(!source.contains(table), "src/enrollment.rs still names {table}");
+    }
+}
+
+#[test]
+fn without_the_connector_nothing_is_written_to_hr() {
+    run(unlinked());
+}
+
+async fn unlinked() {
+    let (t, company) = boot_hr("unlinked").await;
+    let manager = t.user("manager@unlinked.test", "Mona Manager", "LMS Manager").await;
+    let asha = t.user("asha@unlinked.test", "Asha", "Learner").await;
+    t.insert(
+        &t.admin,
+        "Employee",
+        json!({"first_name": "asha", "company": company.to_string(), "date_of_joining": "2024-06-01", "user": "asha@unlinked.test"}),
+    )
+    .await;
+    let (course, lessons) = course_of(&t, &manager, "Data Protection", 1, json!({})).await;
+    let made = enrol(&t, &manager, course, &["asha@unlinked.test"]).await;
+    finish(&t, &asha, made["asha@unlinked.test"], &lessons).await;
+    assert_eq!(t.get("LmsEnrollment", made["asha@unlinked.test"]).await["status"], json!("Completed"));
+    assert!(t.list(&t.admin, "TrainingRecord", json!({})).await.unwrap().is_empty(), "nothing is written to HR");
+    assert!(receipts_of(&t).await.iter().all(|r| r.1 != "hr.employee.record_training"));
+}
+
+#[test]
+fn a_refusal_by_hr_does_not_undo_the_completion() {
+    run(refused());
+}
+
+async fn refused() {
+    // The connector asks for a version of HR that does not exist: the gate refuses each call.
+    let (t, company) = boot_hr_linked("refused", Some("^99")).await;
+    let manager = t.user("manager@refused.test", "Mona Manager", "LMS Manager").await;
+    let asha = t.user("asha@refused.test", "Asha", "Learner").await;
+    t.insert(&t.admin, "Employee", json!({"first_name": "asha", "company": company.to_string(), "date_of_joining": "2024-06-01", "user": "asha@refused.test"}))
+        .await;
+    let (course, lessons) = course_of(&t, &manager, "Data Protection", 1, json!({"issue_certificate": true})).await;
+    let made = enrol(&t, &manager, course, &["asha@refused.test"]).await;
+    finish(&t, &asha, made["asha@refused.test"], &lessons).await;
+    let done = t.get("LmsEnrollment", made["asha@refused.test"]).await;
+    assert_eq!(done["status"], json!("Completed"));
+    assert!(done["certificate"].is_string(), "the certificate is issued");
+    assert!(t.list(&t.admin, "TrainingRecord", json!({})).await.unwrap().is_empty(), "no record");
 }

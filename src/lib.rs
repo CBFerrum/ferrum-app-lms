@@ -25,6 +25,7 @@ mod enrollment;
 mod gradebook;
 mod grading;
 mod group;
+mod hr;
 mod keys;
 mod live;
 mod lti;
@@ -115,6 +116,10 @@ pub fn register(hooks: &mut HookRegistry) {
 /// `lms_payments`, its code this crate's. It ships with Learn.
 pub const CONNECTOR_MANIFEST: &str = include_str!("../connectors/payments/app.yaml");
 
+/// The manifest of the connector app with HR (`connectors/hr/app.yaml`): its package is `lms_hr`, its code this crate's.
+/// It ships with Learn.
+pub const HR_CONNECTOR_MANIFEST: &str = include_str!("../connectors/hr/app.yaml");
+
 /// This app's reports.
 pub fn reports() -> Vec<Arc<dyn ReportSource>> {
     vec![Arc::new(reports::LearnReports)]
@@ -194,6 +199,15 @@ mod tests {
             catalog.package(super::payments::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
         assert_eq!(uses, [(super::payments::REQUEST_PAYMENT, "^0.6"), (super::payments::REFUND, "^0.6")]);
         assert!(super::CONNECTOR_MANIFEST.contains("packages: [lms_payments]"));
+        // The connector with HR calls HR's operations through the gate, at the versions it was built for.
+        let mut people = ferrum_domain::packages().expect("platform packages");
+        people.extend(ferrum_app_hr::packages().expect("HR's packages"));
+        people.extend(super::packages().expect("app packages"));
+        let linked = ferrum_meta::Catalog::from_packages(people).unwrap_or_else(|e| panic!("{e}"));
+        let uses: Vec<(&str, &str)> =
+            linked.package(super::hr::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
+        assert_eq!(uses, [(super::hr::FIND_EMPLOYEE, "^0.13"), (super::hr::RECORD_TRAINING, "^0.13")]);
+        assert!(super::HR_CONNECTOR_MANIFEST.contains("packages: [lms_hr]"));
         let schema = ferrum_meta::effective::build(&catalog, &["lms".to_string()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
         assert!(schema.warnings.is_empty(), "{:?}", schema.warnings);
         assert!(schema.entity("LmsCertificate").is_some_and(|e| e.print_template.is_some()), "the certificate print template ships");
