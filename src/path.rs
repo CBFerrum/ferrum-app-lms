@@ -101,13 +101,14 @@ pub async fn advance(k: &Kernel, ctx: &Ctx, tx: &mut Tx, progress: &Doc) -> Resu
                     }
                     continue;
                 }
-                if *state != State::None {
-                    continue;
-                }
-                let doc = load(k, ctx, tx, "LmsCourse", *course).await?;
-                if let Some(why) = enrollment::self_enrol_blocker(ctx, tx, &doc, &learner).await? {
-                    skipped.push(item(json!({"reason": enrollment::reason(&why)})));
-                    continue;
+                // A course the learner already has an enrolment in is answered as `already_enrolled`, as before; one they have
+                // none in must pass their own rules.
+                if *state == State::None {
+                    let doc = load(k, ctx, tx, "LmsCourse", *course).await?;
+                    if let Some(why) = enrollment::self_enrol_blocker(ctx, tx, &doc, &learner).await? {
+                        skipped.push(item(json!({"reason": enrollment::reason(&why)})));
+                        continue;
+                    }
                 }
                 match enrollment::try_enroll_with(k, &sys(ctx), tx, *course, &learner, None, Doc::new()).await? {
                     Outcome::Enrolled(e) => enrolled.push(item(json!({"enrollment": e.get("id")}))),

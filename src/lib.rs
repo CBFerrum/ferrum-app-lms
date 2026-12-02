@@ -186,7 +186,12 @@ mod tests {
         let mut all = ferrum_domain::packages().expect("platform packages");
         all.extend(ferrum_app_erp::packages().expect("ERP's packages"));
         // Paid Courses sell through Commerce's payment requests (its Finance connector is left out here).
-        all.extend(ferrum_app_commerce::packages().expect("Commerce's packages").into_iter().filter(|p| p.name() != "commerce_subscriptions"));
+        all.extend(
+            ferrum_app_commerce::packages()
+                .expect("Commerce's packages")
+                .into_iter()
+                .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
+        );
         all.extend(super::packages().expect("app packages"));
         let catalog = ferrum_meta::Catalog::from_packages(all).unwrap_or_else(|e| panic!("{e}"));
         let selling = ferrum_meta::effective::build(&catalog, &["lms".into(), "commerce".into(), super::payments::PACKAGE.into()], &[], 1)

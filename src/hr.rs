@@ -46,7 +46,9 @@ async fn record_in_hr(k: &Kernel, ctx: &Ctx, tx: &mut Tx, enrollment: &Doc, cour
     let mut employee: Option<Uuid> = None;
     for company in companies {
         let input = json!({"id": company.get("id"), "params": {"email": learner}});
-        let found = k.call_tx(&handle, ctx, tx, &Invocation::new(FIND_EMPLOYEE, input)).await?;
+        // A query answers as the caller, and a learner reads no employee: the lookup is asked as the engine (it answers an id
+        // and nothing else), on the same transaction.
+        let found = k.call_tx(&handle, &util::sys(ctx), tx, &Invocation::new(FIND_EMPLOYEE, input)).await?;
         if let Some(e) = found.result["employee"].as_str().and_then(|v| v.parse().ok()) {
             employee = Some(e);
             break;

@@ -1201,7 +1201,12 @@ async fn paid() {
     let mut packages = ferrum_domain::packages().expect("platform packages");
     packages.extend(ferrum_app_erp::packages().expect("ERP's packages"));
     // Commerce's own packages (its Store Subscriptions connector needs Finance, which this test leaves out).
-    packages.extend(ferrum_app_commerce::packages().expect("Commerce's packages").into_iter().filter(|p| p.name() != "commerce_subscriptions"));
+    packages.extend(
+        ferrum_app_commerce::packages()
+            .expect("Commerce's packages")
+            .into_iter()
+            .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
+    );
     packages.extend(ferrum_app_lms::packages().expect("app packages"));
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
@@ -4640,6 +4645,7 @@ fn peer_review_of_assignments() {
 async fn peers() {
     use ferrum_kernel::capability::Invocation;
     let t = boot("peers", vec![], &[], |_| {}).await;
+    t.k.set_file_store(Arc::new(MemFiles(Mutex::new(HashMap::new()))));
     let teacher = t.user("teacher@peers.test", "Tara Teacher", "Instructor").await;
     let mut who = Vec::new();
     for n in 1..=6 {
