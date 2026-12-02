@@ -52,4 +52,8 @@
       condition: "doc.on_sale"
       params:
         - {name: codes, type: data, label: Promotion Codes, description: "Codes the buyer gives, if any"}
+      contract:
+        effect: transactional_action
+        returns: {type: object}
+        completion: "The bundle is invoiced to the caller, a payment is asked for through the store and the courses open as the payment arrives"
   list: {columns: [title, price, on_sale], sort: title asc}

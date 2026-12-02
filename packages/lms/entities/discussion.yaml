@@ -33,13 +33,17 @@
     - {name: last_post_at, type: datetime, read_only: true, in_list: true}
     - {name: followers, type: table, of: LmsPostFollower, read_only: true, description: "Told of each reply in the thread"}
   actions:
-    - {name: pin, label: Pin or Unpin, permission: write, condition: "doc.thread == null"}
-    - {name: close, label: Close or Reopen, permission: write, condition: "doc.thread == null"}
-    - {name: mark_answer, label: Mark as Answer, permission: write, condition: "doc.thread != null"}
+    - {name: pin, label: Pin or Unpin, permission: write, condition: "doc.thread == null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The thread is pinned, or unpinned when it was pinned"}}
+    - {name: close, label: Close or Reopen, permission: write, condition: "doc.thread == null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The thread takes no more replies, or takes them again when it was closed"}}
+    - {name: mark_answer, label: Mark as Answer, permission: write, condition: "doc.thread != null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The reply is marked as the instructor's answer, or unmarked when it was"}}
     - name: remove
       label: Remove
       permission: write
       condition: "!doc.removed"
       params:
         - {name: reason, type: text, label: Reason, required: true}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {post: {type: object}}}
+        completion: "The post is removed from view with the reason and the instructor who removed it"
   list: {columns: [title, author_name, course, replies, reported, removed], sort: last_post_at desc}
