@@ -95,6 +95,9 @@ pub async fn advance(k: &Kernel, ctx: &Ctx, tx: &mut Tx, progress: &Doc) -> Resu
                     v.as_object_mut().expect("object").extend(extra.as_object().cloned().unwrap_or_default());
                     v
                 };
+                if ordered && first.is_some_and(|f| i < f) {
+                    continue;
+                }
                 if ordered && first.is_some_and(|f| i > f) {
                     if *state != State::Completed {
                         locked.push(item(json!({})));
