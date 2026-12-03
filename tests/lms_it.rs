@@ -253,6 +253,31 @@ where
     out
 }
 
+/// True once a statement of this database waits for a lock (asked every 50 ms, up to 5 s). A lock proof holds, in a
+/// transaction of its own, THE SAME lock the code takes, starts the operation in a task, waits here until it is blocked,
+/// makes the conflicting write in its own transaction and commits: the operation then decides on what is committed.
+/// With the code's lock taken out the operation does not wait, and this answers false.
+async fn blocked(t: &T) -> bool {
+    for _ in 0..100 {
+        let mut tx = t.k.db.system_tx().await.unwrap();
+        let waiting: i64 = sqlx::query_scalar("select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        drop(tx);
+        if waiting >= 1 {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// Takes the advisory lock `key` in the test's own transaction, as the code takes it.
+async fn advisory(held: &mut ferrum_kernel::Tx, key: &str) {
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))").bind(key).execute(&mut **held).await.unwrap();
+}
+
 /// Both scenarios reset the one test database.
 static DB: Mutex<()> = Mutex::new(());
 
@@ -4348,6 +4373,35 @@ async fn learning_paths() {
     let made = t.list(&t.admin, "LmsPathProgress", json!({"path": flat.to_string(), "learner": "dee@paths.test"})).await.unwrap().remove(0);
     assert!(made["joined_at"].is_null() && made["status"] == json!("Active"), "{made:?}");
 
+    // one_progress_per_path_and_learner: Ben has completed Step A; the test holds the lock of (path, Ben), his join waits
+    // for it, the engine makes his progress row meanwhile, and the join then uses that row: one record, told once.
+    let again = uid(&t.insert(&teacher, "LmsLearningPath", json!({"title": "Again", "status": "Published", "courses": [{"course": a}]})).await);
+    let mut held = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    advisory(&mut held, &format!("lms:path:{}:{again}:ben@paths.test", t.tenant)).await;
+    let joining = {
+        let (k, ben) = (t.k.clone(), ben.clone());
+        tokio::spawn(async move { k.run_action(&ben, "LmsLearningPath", again, "join", json!({})).await })
+    };
+    assert!(blocked(&t).await, "the join waits for the lock of the path and the learner");
+    let engine = Ctx::system(t.tenant, t.k.registry.schema(t.tenant).await.unwrap());
+    t.k.insert_tx(
+        &engine,
+        &mut held,
+        "LmsPathProgress",
+        obj(json!({"path": again.to_string(), "learner": "ben@paths.test", "learner_name": "Ben Lee", "status": "Active"})),
+    )
+    .await
+    .expect("the engine makes the row meanwhile");
+    held.commit().await.unwrap();
+    joining.await.unwrap().expect("the join answers");
+    assert_eq!(
+        t.count("select count(*) from e_lms_path_progress where tenant_id = $1 and path = $2 and learner = $3", again, "ben@paths.test").await,
+        1,
+        "one progress per path and learner"
+    );
+    drain(&t.k).await;
+    assert_eq!(t.notes(&ben, "Path completed: Again").await, 1, "told once");
+
     // 9. Erasing a learner reaches their progress.
     t.k.erase_personal_data(&t.admin, "ben@paths.test", "his request").await.expect("erasure");
     assert_eq!(
@@ -4540,6 +4594,35 @@ async fn waitlists() {
     assert!(t.k.invoke(&who["a6"], inv("w1")).await.expect("repeat").repeated);
     assert_eq!(t.count("select count(*) from e_lms_waitlist_entry where tenant_id = $1 and cohort = $2 and $3 = $3", gated, "").await, 1);
 
+    // promotion_waits_for_the_cohort_and_never_overfills: a cohort of one with its place freed and one person waiting; the
+    // test holds the cohort's row, the upkeep's promotion waits for it, a manager fills the place meanwhile, and the
+    // promotion then finds no place.
+    let (one_course, _) = course_of(&t, &teacher, "Kiln", 1, json!({})).await;
+    let one = cohort_of(&t, &teacher, one_course, "Kiln", 1, true, json!({})).await;
+    t.insert(&who["a1"], "LmsEnrollment", json!({"course": one_course.to_string(), "cohort": one.to_string()})).await;
+    let queued = t.act(&who["a2"], "LmsCourse", one_course, "join_waitlist", json!({"cohort": one.to_string()})).await;
+    let freed = uid(&member(&t, one_course, &mail("a1")).await.unwrap());
+    t.k.delete(&manager, "LmsEnrollment", freed, None).await.expect("the place is freed without a promotion");
+    let mut held = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    sqlx::query("select 1 from e_lms_cohort where tenant_id = $1 and id = $2 for update").bind(t.tenant).bind(one).execute(&mut *held).await.unwrap();
+    let upkeep = {
+        let k = t.k.clone();
+        let tenant = t.tenant;
+        tokio::spawn(async move { ferrum_app_lms::maintenance(&k, tenant).await })
+    };
+    assert!(blocked(&t).await, "the promotion waits for the cohort");
+    t.k.insert_tx(&manager, &mut held, "LmsEnrollment", obj(json!({"course": one_course.to_string(), "learner": mail("a3"), "cohort": one.to_string()})))
+        .await
+        .expect("the manager fills the place meanwhile");
+    held.commit().await.unwrap();
+    upkeep.await.unwrap().expect("maintenance");
+    assert_eq!(
+        t.count("select count(*) from e_lms_enrollment where tenant_id = $1 and cohort = $2 and status <> 'Withdrawn' and $3 = $3", one, "").await,
+        1,
+        "a cohort of one holds one"
+    );
+    assert_eq!(t.get("LmsWaitlistEntry", vid(&queued["entry"])).await["status"], json!("Waiting"), "the person waiting still waits");
+
     // 11. Erasing a learner reaches the waitlist.
     t.k.erase_personal_data(&t.admin, &mail("a6"), "her request").await.expect("erasure");
     assert_eq!(
@@ -4605,6 +4688,36 @@ async fn venues() {
     let (x, y) = tokio::join!(tokio::spawn(race_at("Race one")), tokio::spawn(race_at("Race two")));
     let outcomes = [x.unwrap().is_ok(), y.unwrap().is_ok()];
     assert_eq!(outcomes.iter().filter(|o| **o).count(), 1, "{outcomes:?}");
+
+    // venue_lock_makes_the_second_booking_see_the_first: the test holds the venue's advisory lock, a second cohort's save
+    // waits for it, the first cohort books the hour meanwhile, and the waiting save then sees that booking.
+    let mut held = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    advisory(&mut held, &format!("lms:venue:{}:{hall}", t.tenant)).await;
+    let late = {
+        let (k, teacher) = (t.k.clone(), teacher.clone());
+        tokio::spawn(async move {
+            k.insert(
+                &teacher,
+                "LmsCohort",
+                obj(json!({"course": course.to_string(), "title": "Late B", "start_date": "2037-09-01", "end_date": "2037-11-01", "capacity": 5,
+                    "sessions": [{"title": "Class", "starts_at": "2037-10-01T10:00:00Z", "duration_minutes": 60, "venue": hall.to_string()}]})),
+            )
+            .await
+        })
+    };
+    assert!(blocked(&t).await, "the save waits for the venue");
+    t.k.update_tx(
+        &teacher,
+        &mut held,
+        "LmsCohort",
+        first,
+        obj(json!({"sessions": [session("2037-05-01T10:00:00Z", 60), session("2037-10-01T10:00:00Z", 60)]})),
+        None,
+    )
+    .await
+    .expect("the first cohort books the hour while the other save waits");
+    held.commit().await.unwrap();
+    assert!(field_error(late.await.unwrap(), "venue").contains("Mornings"), "the waiting save sees the booking made meanwhile");
 
     // 9. A cohort fits its room.
     let big = t
@@ -4961,6 +5074,21 @@ async fn groups() {
         assert_ne!(r["reviewer"], json!(mail(2)), "a teammate who did not hand in reviews nothing");
         assert!(subs.iter().any(|s| r["submission"] == json!(s.to_string())), "only the groups' own work is reviewed");
     }
+
+    // groups_lock_keeps_a_learner_in_one_group: the test holds the assignment's groups lock, a group's save waits for it,
+    // another group takes the learner meanwhile, and the waiting save then sees that group.
+    let (locked, _) = group_assignment(&t, &teacher, course, "Lockstep", json!({})).await;
+    let in_group = |name: &str| json!({"assignment": locked.to_string(), "group_name": name, "members": [{"learner": mail(1)}]});
+    let mut held = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    advisory(&mut held, &format!("lms:groups:{}:{locked}", t.tenant)).await;
+    let second = {
+        let (k, teacher, v) = (t.k.clone(), teacher.clone(), in_group("G2"));
+        tokio::spawn(async move { k.insert(&teacher, "LmsAssignmentGroup", obj(v)).await })
+    };
+    assert!(blocked(&t).await, "the save waits for the assignment's groups");
+    t.k.insert_tx(&teacher, &mut held, "LmsAssignmentGroup", obj(in_group("G1"))).await.expect("G1 takes the learner meanwhile");
+    held.commit().await.unwrap();
+    assert!(field_error(second.await.unwrap(), "learner").contains("G1"), "the waiting save sees the group made meanwhile");
     let _ = &slug;
 }
 
@@ -5014,6 +5142,22 @@ async fn people() {
         ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
     }
     assert_eq!(records("asha").await.len(), 1);
+
+    // a_completion_reaches_hr_once: the same completion recorded again (the upkeep completes the enrolment a second and a
+    // third time) reaches HR under the one key: one training record, one receipt.
+    let asha_enrolment = made[&email("asha")];
+    for _ in 0..2 {
+        t.sql("update e_lms_enrollment set status = 'Active' where tenant_id = $1 and id = $2", asha_enrolment).await;
+        ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+        assert_eq!(t.get("LmsEnrollment", asha_enrolment).await["status"], json!("Completed"), "the upkeep completes it again");
+    }
+    assert_eq!(records("asha").await.len(), 1, "one completion, one training record");
+    let keyed = receipts_of(&t)
+        .await
+        .into_iter()
+        .filter(|r| r.0.as_deref() == Some("lms") && r.1 == "hr.employee.record_training" && r.2.contains(&format!("training:{asha_enrolment}")))
+        .count();
+    assert_eq!(keyed, 1, "one receipt under the key training:{{enrollment}}");
 
     // 4. Someone who is not an employee completes without a record.
     finish(&t, &who["chen"], made[&email("chen")], &lessons).await;
