@@ -226,3 +226,96 @@ messages:
 handover:
   - {entity: LmsCourse, field: instructors.instructor, where: {status: [Draft, Published]}}
   - {entity: LmsCohort, field: instructors.instructor}
+
+# The Learning dashboard and its cards and charts (S8): they arrive when Studio is installed, each figure read with the
+# viewer's own rights. "Completion rate" is the pair of counts in the donut: Studio's query has no ratio of two counts.
+studio:
+  - entity: NumberCard
+    name: "Learn: active enrolments"
+    record:
+      module: learn
+      format: int
+      spec: {entity: LmsEnrollment, filters: [[status, "=", Active]], measures: [{fn: count}]}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: NumberCard
+    name: "Learn: enrolments this month"
+    record:
+      module: learn
+      format: int
+      spec: {entity: LmsEnrollment, measures: [{fn: count}], date_range: {field: enrolled_on, from: start_of_month, to: today}, compare: previous_period}
+      sparkline: week
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: NumberCard
+    name: "Learn: completions this month"
+    record:
+      module: learn
+      format: int
+      spec: {entity: LmsEnrollment, filters: [[status, "=", Completed]], measures: [{fn: count}], date_range: {field: completed_at, from: start_of_month, to: today}, compare: previous_period}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: NumberCard
+    name: "Learn: overdue enrolments"
+    record:
+      module: learn
+      format: int
+      target: "0"
+      direction: Lower is better
+      tolerance_percent: 0
+      spec: {entity: LmsEnrollment, filters: [[status, "=", Active]], measures: [{fn: count}], date_range: {field: due_date, from: today-5y, to: today-1d}}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: NumberCard
+    name: "Learn: certificates issued this month"
+    record:
+      module: learn
+      format: int
+      spec: {entity: LmsCertificate, filters: [[status, "=", Valid]], measures: [{fn: count}], date_range: {field: issued_on, from: start_of_month, to: today}}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: DashboardChart
+    name: "Learn: enrolments by course"
+    record:
+      module: learn
+      chart_type: bar
+      source: query
+      x_field: course
+      spec: {entity: LmsEnrollment, filters: [[status, "in", [Active, Completed]]], group_by: [{field: course}], measures: [{fn: count}], sort: [{by: "count()", dir: desc}], limit: 10}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: DashboardChart
+    name: "Learn: completions by month"
+    record:
+      module: learn
+      chart_type: bar
+      source: query
+      x_field: month(completed_at)
+      spec: {entity: LmsEnrollment, filters: [[status, "=", Completed]], group_by: [{field: completed_at, bucket: month}], measures: [{fn: count}], date_range: {field: completed_at, from: start_of_month-11m, to: today}}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: DashboardChart
+    name: "Learn: enrolments by state"
+    record:
+      module: learn
+      chart_type: donut
+      source: query
+      spec: {entity: LmsEnrollment, group_by: [{field: status}], measures: [{fn: count}]}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]
+  - entity: Dashboard
+    name: "Learning"
+    record:
+      module: learn
+      refresh_interval: 300
+      layout:
+        - {i: active, x: 0, y: 0, w: 3, h: 2, type: card, card: "Learn: active enrolments"}
+        - {i: enrolled, x: 3, y: 0, w: 3, h: 2, type: card, card: "Learn: enrolments this month"}
+        - {i: completed, x: 6, y: 0, w: 2, h: 2, type: card, card: "Learn: completions this month"}
+        - {i: overdue, x: 8, y: 0, w: 2, h: 2, type: card, card: "Learn: overdue enrolments"}
+        - {i: certificates, x: 10, y: 0, w: 2, h: 2, type: card, card: "Learn: certificates issued this month"}
+        - {i: by_course, x: 0, y: 2, w: 6, h: 4, type: chart, chart: "Learn: enrolments by course"}
+        - {i: by_month, x: 6, y: 2, w: 4, h: 4, type: chart, chart: "Learn: completions by month"}
+        - {i: by_state, x: 10, y: 2, w: 2, h: 4, type: chart, chart: "Learn: enrolments by state"}
+      sharing: roles
+      roles: [{role: LMS Manager}, {role: Instructor}]

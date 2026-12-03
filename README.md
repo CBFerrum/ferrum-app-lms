@@ -313,6 +313,12 @@ compliance training with due dates, and courses can be sold to people outside th
 | Lms Programme Status | People and courses of a programme, completion rate and overdue count |
 | Lms Team Training | A manager's team's latest enrolments |
 
+**The Learning dashboard.** With Studio installed, a *Learning* dashboard arrives for LMS Managers and Instructors: active enrolments,
+enrolments and completions this month (against the month before), overdue enrolments (target 0), certificates issued this month,
+enrolments by course, completions by month and enrolments by state. Every figure is read with the viewer's own rights, so an instructor
+sees the enrolments they may read, not the workspace's. A completion rate is shown as the pair of counts (active against completed, in the
+donut): Studio's query has no ratio of two counts.
+
 Learners and instructors are notified in the bar and by email (when Mail is installed) of enrolment, grading, certificates, sessions and
 reminders. Three message templates can be edited per workspace: *A reply in a discussion you follow*, *A discussion post was reported* and *Your quiz attempt was graded*.
 

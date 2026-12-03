@@ -5223,3 +5223,83 @@ async fn refused() {
     assert!(done["certificate"].is_string(), "the certificate is issued");
     assert!(t.list(&t.admin, "TrainingRecord", json!({})).await.unwrap().is_empty(), "no record");
 }
+
+// ───────────────────────────── S8-A-LMS: the Learning dashboard ─────────────────────────────
+
+/// A person holding each of `roles`.
+async fn person(t: &T, email: &str, roles: &[&str]) -> Ctx {
+    let roles: Vec<String> = roles.iter().map(|r| r.to_string()).collect();
+    let id = t.k.create_user(&t.admin, email, email, Some(PW), &roles, false).await.expect("user");
+    t.k.load_ctx(t.tenant, id, None, "it".into()).await.expect("ctx")
+}
+
+#[test]
+fn lms_items_install_and_show_with_an_instructors_rights() {
+    run(learning_dashboard());
+}
+
+async fn learning_dashboard() {
+    let t = boot_with(
+        "learning",
+        ferrum_studio::packages().expect("Studio's packages"),
+        &[],
+        |h| {
+            let studio: Vec<String> = ferrum_studio::packages().unwrap().iter().map(|p| p.name().to_string()).collect();
+            h.app("studio", &studio, ferrum_studio::register);
+            h.own("studio", &studio);
+        },
+        None,
+    )
+    .await;
+    let teacher = t.user("teacher@learning.test", "Tara Teacher", "Instructor").await;
+    let today = teacher.today();
+    let yesterday = today - chrono::Duration::days(1);
+    let mut who = HashMap::new();
+    for n in ["a1", "a2", "a3", "b1"] {
+        who.insert(n, t.user(&format!("{n}@learning.test"), n, "Learner").await);
+    }
+    let (a, a_lessons) = course_of(&t, &teacher, "Course A", 1, json!({})).await;
+    let (b, _) = course_of(&t, &teacher, "Course B", 1, json!({})).await;
+    let in_a = enrol(&t, &teacher, a, &["a1@learning.test", "a2@learning.test", "a3@learning.test"]).await;
+    let in_b = enrol(&t, &teacher, b, &["b1@learning.test"]).await;
+    finish(&t, &who["a1"], in_a["a1@learning.test"], &a_lessons).await;
+    // B's enrolment was due yesterday; so was A's completed one, which is not overdue.
+    for e in [in_b["b1@learning.test"], in_a["a1@learning.test"]] {
+        let mut tx = t.k.db.tenant_tx(t.tenant).await.unwrap();
+        sqlx::query("update e_lms_enrollment set due_date = $3 where tenant_id = $1 and id = $2")
+            .bind(t.tenant)
+            .bind(e)
+            .bind(yesterday)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+
+    // Studio arrives after the app, and the dashboard with it: a bad item fails this install with the item named.
+    t.k.install_packages(t.tenant, &["studio".into()]).await.expect("Studio arrives, and the Learning dashboard with it");
+    let manager = person(&t, "manager@learning.test", &["LMS Manager", "Studio User"]).await;
+    let learner = person(&t, "learner@learning.test", &["Learner", "Studio User"]).await;
+    let listed = ferrum_studio::builder::list(&t.k, &manager, "Dashboard", None, None, Some("lms")).await.unwrap();
+    assert_eq!(listed["rows"].as_array().map(Vec::len), Some(1), "the package's dashboard is found by its package: {listed}");
+    let board = vid(&listed["rows"][0]["id"]);
+    let seen: HashMap<String, Value> = ferrum_studio::builder::dashboard_read(&t.k, &manager, board, &Map::new(), true).await.expect("an LMS Manager opens it")
+        ["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["i"].as_str().unwrap().to_string(), i["widget"].clone()))
+        .collect();
+    for (i, want) in [("active", 3), ("enrolled", 4), ("completed", 1), ("overdue", 1)] {
+        assert_eq!(dec(&seen[i]["value"]), Decimal::from(want), "{i}: the exact figure, {:?}", seen.get(i));
+    }
+    let by_course: BTreeMap<String, Decimal> =
+        seen["by_course"]["data"]["rows"].as_array().unwrap().iter().map(|r| (r["course"].as_str().unwrap().to_string(), dec(&r["count()"]))).collect();
+    assert_eq!(by_course, BTreeMap::from([(a.to_string(), Decimal::from(3)), (b.to_string(), Decimal::from(1))]));
+    for chart in ["by_month", "by_state", "certificates"] {
+        assert!(seen.contains_key(chart), "{chart} is on the dashboard");
+    }
+    // Not shared with a learner: its existence is not told.
+    let e = ferrum_studio::builder::dashboard_read(&t.k, &learner, board, &Map::new(), false).await.expect_err("not shared with learners");
+    assert_eq!(e.code(), "not_found");
+}
