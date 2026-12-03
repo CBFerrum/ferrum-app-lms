@@ -66,7 +66,7 @@ function CohortChoice({ cohorts, value, onChange }: { cohorts: CohortInfo[]; val
   );
 }
 
-/** A paid course not paid for: buy it, then pay for it at the store's payment page. This page
+/** A paid course not paid for: buy it, then pay for it at Payments' page. This page
  *  checks again every few seconds while the payment is due, so it opens up when the money arrives. */
 function BuyBox({ c, sale, left }: { c: CoursePage; sale: Sale; left: boolean }) {
   const qc = useQueryClient();
@@ -74,7 +74,7 @@ function BuyBox({ c, sale, left }: { c: CoursePage; sale: Sale; left: boolean })
   const go = useMutation({
     mutationFn: () => buy(c.id),
     onSuccess: async (r) => {
-      const url = r.purchase.payment?.status === "Initiated" ? r.purchase.payment.payment_url : null;
+      const url = r.purchase.payment_url;
       if (url) window.location.assign(url);
       else await qc.invalidateQueries({ queryKey: keys.course(c.slug) });
     },
@@ -82,24 +82,15 @@ function BuyBox({ c, sale, left }: { c: CoursePage; sale: Sale; left: boolean })
   });
   const price = priceText(sale.price);
   const due = sale.purchase?.status === "Awaiting Payment" ? sale.purchase : null;
-  const request = due?.payment ?? null;
-  if (due && request?.status === "Initiated") {
+  if (due?.payment_url) {
     return (
       <>
         <h3 className="lms-box-head">{tr("Waiting for your payment")}</h3>
-        <p className="faint lms-box-line">
-          {request.payment_url ? tr("Pay {price} to start the course. This page opens it when the payment arrives.", { price }) : tr("Your payment page is being prepared. This page updates by itself.")}
-        </p>
+        <p className="faint lms-box-line">{tr("Pay {price} to start the course. This page opens it when the payment arrives.", { price })}</p>
         <div className="lms-box-actions">
-          {request.payment_url ? (
-            <a className="btn btn-primary btn-md" href={request.payment_url}>
-              {tr("Pay {price}", { price })}
-            </a>
-          ) : (
-            <Button variant="primary" loading disabled>
-              {tr("Preparing the payment")}
-            </Button>
-          )}
+          <a className="btn btn-primary btn-md" href={due.payment_url}>
+            {tr("Pay {price}", { price })}
+          </a>
         </div>
       </>
     );

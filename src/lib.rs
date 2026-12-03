@@ -117,17 +117,18 @@ pub fn register(hooks: &mut HookRegistry) {
     hooks.scoped(&[subscriptions::PACKAGE.to_string()], |h| {
         h.register("LmsSeat", Arc::new(subscriptions::SeatHook));
     });
-    // The connector with Commerce: only where Paid Courses is installed.
+    // The connector with Commerce and Payments: only where Paid Courses is installed. Payments' events about course
+    // payments are followed by reading the payment (payments.rs).
     hooks.scoped(&[payments::PACKAGE.to_string()], |h| {
         h.register("LmsCourse", Arc::new(payments::CourseHook))
             .register("LmsEnrollment", Arc::new(payments::EnrollmentHook))
-            .register("PaymentEntry", Arc::new(payments::PaidHook))
             .register("SalesInvoice", Arc::new(payments::ReturnHook))
-            .register("LmsCourseBundle", Arc::new(payments::BundleHook));
+            .register("LmsCourseBundle", Arc::new(payments::BundleHook))
+            .add_event_sink(Arc::new(payments::CoursePayments));
     });
 }
 
-/// The manifest of the connector app with Commerce (`connectors/payments/app.yaml`): its package is
+/// The manifest of the connector app with Commerce and Payments (`connectors/payments/app.yaml`): its package is
 /// `lms_payments`, its code this crate's. It ships with Learn.
 pub const CONNECTOR_MANIFEST: &str = include_str!("../connectors/payments/app.yaml");
 
@@ -173,7 +174,7 @@ pub async fn maintenance_at(k: &Kernel, tenant: Uuid, at: chrono::DateTime<chron
         ("recertification", enrollment::recertify(k, &ctx, at).await),
         ("enrolment rules", rules::apply(k, &ctx, at).await),
         ("waitlists", waitlist::promote_all(k, &ctx).await),
-        ("lapsed purchases", payments::cancel_lapsed(k, &ctx).await),
+        ("course payments", payments::upkeep(k, &ctx).await),
         ("purge", purge(k, tenant).await),
         ("lti tokens", lti::purge(k, tenant).await),
     ];
@@ -208,13 +209,14 @@ mod tests {
     fn packages_are_valid() {
         let mut all = ferrum_domain::packages().expect("platform packages");
         all.extend(ferrum_app_erp::packages().expect("ERP's packages"));
-        // Paid Courses sell through Commerce's payment requests (its Finance connector is left out here).
+        // Paid Courses invoice through Commerce and take the money through Payments (Commerce's Finance connector is left out).
         all.extend(
             ferrum_app_commerce::packages()
                 .expect("Commerce's packages")
                 .into_iter()
                 .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
         );
+        all.extend(ferrum_app_payments::packages().expect("Payments' packages"));
         all.extend(
             super::packages()
                 .expect("app packages")
@@ -222,15 +224,16 @@ mod tests {
                 .filter(|p| ![super::hr::PACKAGE, super::evaluation::PACKAGE, "lms_subscriptions"].contains(&p.name())),
         );
         let catalog = ferrum_meta::Catalog::from_packages(all).unwrap_or_else(|e| panic!("{e}"));
-        let selling = ferrum_meta::effective::build(&catalog, &["lms".into(), "commerce".into(), super::payments::PACKAGE.into()], &[], 1)
+        let selling = ferrum_meta::effective::build(&catalog, &["lms".into(), "commerce".into(), "payments".into(), super::payments::PACKAGE.into()], &[], 1)
             .unwrap_or_else(|e| panic!("{e}"));
         assert!(selling.warnings.is_empty(), "{:?}", selling.warnings);
         assert!(selling.entity("LmsCourse").is_some_and(|c| c.field("lpay_price").is_some() && c.def.actions.iter().any(|a| a.name == "buy")));
         assert!(selling.entity("LmsCoursePurchase").is_some(), "the connector's purchases");
-        // What it calls of Commerce is what its package declares, at the versions it was built for.
+        // What it calls of Payments is what its package declares, at the versions it was built for.
         let uses: Vec<(&str, &str)> =
             catalog.package(super::payments::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
-        assert_eq!(uses, [(super::payments::REQUEST_PAYMENT, "^0.6"), (super::payments::REFUND, "^0.6")]);
+        assert_eq!(uses, [(super::payments::CREATE, "^0.1"), (super::payments::VOID, "^0.1"), (super::payments::REFUND, "^0.1")]);
+        assert!(selling.entity("LmsCoursePurchase").is_some_and(|p| p.field("payment").is_some() && p.field("payment_request").is_none()));
         assert!(super::CONNECTOR_MANIFEST.contains("packages: [lms_payments]"));
         // The connector with HR calls HR's operations through the gate, at the versions it was built for.
         let mut people = ferrum_domain::packages().expect("platform packages");

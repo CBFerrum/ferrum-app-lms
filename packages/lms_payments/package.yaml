@@ -1,13 +1,15 @@
 package: lms_payments
-version: 0.3.0
+version: 0.4.0
 label: Paid Courses
-description: Courses with a price, bought through the store's payment methods - the learner pays on the course page, is invoiced and enrolled when the payment arrives, and is refunded when they withdraw within the refund period.
-depends: [lms, commerce]
+description: Courses with a price, paid through Payments - the learner pays on the course page, is invoiced and enrolled when the payment is taken, and is refunded through Payments when they withdraw within the refund period.
+# Commerce stays: the invoice, the item and the promotions are its; the money is Payments'.
+depends: [lms, commerce, payments]
 field_prefix: lpay_
-# Commerce's operations it calls through the platform's gate (src/payments.rs), at the versions it was built for.
+# Payments' operations it calls through the platform's gate (src/payments.rs), at the versions it was built for.
 uses:
-  - {capability: commerce.sales_invoice.request_payment, version: "^0.6"}
-  - {capability: commerce.payment_request.refund, version: "^0.6"}
+  - {capability: payments.payment_intent.create, version: "^0.1"}
+  - {capability: payments.payment_intent.void, version: "^0.1"}
+  - {capability: payments.payment_intent.refund, version: "^0.1"}
 
 overlays:
   - entity: LmsCourse
@@ -19,14 +21,14 @@ overlays:
       - {op: add_action, action: {name: buy, label: Buy, permission: read, condition: "doc.lpay_price > 0.0 && doc.status == 'Published'", hidden: true,
           params: [{name: codes, type: data, label: Promotion Codes, description: "Codes the buyer gives, if any"}],
           contract: {effect: transactional_action, returns: {type: object, properties: {purchase: {type: object}}},
-                     completion: "The caller has a purchase of the course with its invoice and a payment is asked for through the store; the enrolment follows when the payment arrives",
+                     completion: "The caller has a purchase of the course with its invoice and a payment is asked for through Payments; the enrolment follows when the payment is taken",
                      agent: {money: false, destructive: false, decides: true}}}}
   - entity: LmsSettings
     ops:
       - {op: add_field, column: true, field: {name: lpay_company, type: link, to: Company, label: Selling Company,
           description: "The company that invoices paid courses"}}
-      - {op: add_field, column: true, field: {name: lpay_payment_method, type: data, max_length: 40, label: Course Payment Method,
-          description: "The store payment method (a gateway plugin's name) learners pay courses through. Empty: paid courses cannot be bought"}}
+      - {op: add_field, column: true, field: {name: lpay_payment_account, type: link, to: PaymentAccount, label: Course Payment Account,
+          description: "The payment account (Payments) learners pay courses through. Empty: courses cannot be bought"}}
       - {op: add_field, column: true, field: {name: lpay_refund_days, type: int, min: 0, max: 365, default: 14, label: Refund Period (Days),
           description: "A learner who withdraws within this many days of paying, before completing the course, gets the whole price back"}}
 

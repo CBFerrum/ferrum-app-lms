@@ -246,20 +246,27 @@ compliance training with due dates, and courses can be sold to people outside th
 
 ### 🛒 Selling courses (Paid Courses)
 
-- **A connector with Commerce.** Paid Courses adds a *Price* and a *Sold As* item to a course, and a selling company, a store
-  payment method and a refund period (14 days by default) to Learn Settings.
-- **Buy.** A learner's Buy makes a course purchase, a submitted sales invoice and a payment request. The gateway's payment enrols them.
-  Learn asks Commerce through the platform's gate (`commerce.sales_invoice.request_payment` and `commerce.payment_request.refund`, which
-  Paid Courses declares it uses), in the learner's transaction, once per key: it does not compile against Commerce.
-  A purchase is *Awaiting Payment, Paid, Cancelled* or *Refund Requested*.
+- **A connector with Commerce and Payments.** Paid Courses adds a *Price* and a *Sold As* item to a course, and a selling company, a
+  course payment account (Payments) and a refund period (14 days by default) to Learn Settings. Commerce keeps the invoice, the item and
+  the promotions; Payments takes the money.
+- **Buy.** A learner's Buy makes a course purchase and a submitted sales invoice, and asks Payments for what is owed on it as a payment of
+  the course payment account (`payments.payment_intent.create`, through the platform's gate, in the learner's transaction, once per
+  key). The course page links to Payments' page while the payment may be paid; the payment taken enrols the learner. Learn follows
+  each of Payments' events by reading the payment (an event is a hint), and its upkeep reads every payment a purchase waits for, so a lost
+  event changes nothing. Two presses of Buy make one purchase and one payment. A purchase is *Awaiting Payment, Paid, Cancelled* or
+  *Refund Requested*; one whose payment ended unpaid is cancelled with its invoice, and a payment taken after its purchase was cancelled
+  goes back whole.
 - **Promotion codes.** Buy takes codes; ERP's promotions price the invoice, which is on the *Learn* channel with the codes on it. A code
   that cannot be used refuses the purchase.
 - **Bundles.** A course bundle sells courses at one price, a promotion in ERP. Buy invoices every course on one invoice and the one
   payment enrols the learner in each. A learner who holds one of the courses buys the others one by one.
 - **Refunds.** A learner who withdraws within the refund period, before completing, gets the whole price back: Learn credits the invoice
-  and asks for the refund, which someone approves in the store. A credit note made in the store withdraws the learner's enrolment, with
-  progress kept. A bundle is refunded whole.
-- **Not built.** Subscriptions, instalments, prices in several currencies, buying for others and team seats.
+  and asks Payments for the refund (`payments.payment_intent.refund`), which a person approves in Payments. A credit note made in the
+  store withdraws the learner's enrolment, with progress kept. A bundle is refunded whole.
+- **Upgrading from 0.14.** Purchases still awaiting an old Commerce payment request are cancelled once (with their invoice while unpaid);
+  an administrator names the course payment account in Learn Settings before courses can be bought again.
+- **Not built.** Instalments, prices in several currencies and buying for others. Subscriptions and team seats come with Course
+  Subscriptions (Finance).
 
 ### 🌐 People outside the workspace
 
@@ -432,7 +439,7 @@ credits live attendance, enrols by rule and enrols again before certificates exp
 
 | With | How | Needs |
 |---|---|---|
-| **Commerce and ERP** | Paid Courses: purchases, invoices, payment requests, promotions, credit notes and refunds | The Paid Courses connector, Commerce `>=0.13`, a selling company and a payment method |
+| **Commerce, ERP and Payments** | Paid Courses: purchases, invoices, promotions and credit notes (Commerce, ERP); payments and refunds (Payments) | The Paid Courses connector, Commerce `>=0.13`, Payments `>=0.3`, a selling company and a payment account |
 | **Finance (Course Subscriptions)** | A course included in a subscription's access: a learner whose customer holds it, or who was given a seat of a customer who holds it, enrols without buying; seats kept by LMS Managers, never more than the subscription holds; new enrolments stop when it lapses | The Course Subscriptions connector and an ERP with Finance 0.3 |
 | **Comms** | Meetings for live sessions and attendance read from them | Comms with a meeting server (otherwise a typed link and hand-marked attendance) |
 | **HR** | Enrolment rules by employee fields; manager team reports; completed courses on the employee's training record | The HR app |
@@ -444,7 +451,7 @@ credits live attendance, enrols by rule and enrols again before certificates exp
 | **Studio and Forms** | Custom reports and fields; a form linked from a lesson; the Learning dashboard (with Studio) | Nothing |
 | **Forms (Course Evaluations)** | A learner who completes a course is asked once to evaluate it by a published survey; the score goes on the enrolment and the course keeps the count and the average | The Course Evaluations connector, Forms `>=0.10`, a published survey named in Learn Settings or on the course |
 
-**What the tests exercise.** Commerce, ERP, HR, Forms, Studio and Comms run as the real apps in the tests. The payment gateway is a stand-in (a plugin named `fakepay`), so no payment provider is called. Live sessions run against a stand-in for LiveKit's room service: no LiveKit server runs, so joining and attendance from a real meeting are not covered by a routine check.
+**What the tests exercise.** Commerce, ERP, HR, Forms, Studio and Comms run as the real apps in the tests. Payments runs with its manual account (a bank transfer a Payments Manager marks received), so no payment provider is called. Live sessions run against a stand-in for LiveKit's room service: no LiveKit server runs, so joining and attendance from a real meeting are not covered by a routine check.
 
 ## 📊 How it compares
 

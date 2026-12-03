@@ -1,52 +1,81 @@
-//! Paid courses (the `lms_payments` package, with Commerce). A course with a price is bought on its
-//! page: its Buy action invoices the learner and asks for the invoice through the store's payment
-//! method, and the payment arriving enrols them. Nobody enrols themselves in a paid course they have
-//! not paid for; instructors and LMS managers still enrol anyone. Withdrawing within the refund
-//! period, before completing the course, credits the invoice and asks for the payment to go back
-//! (a person approves the refund in the store). A purchase whose payment request lapsed unpaid is
-//! cancelled with its invoice after a day, or asked for again when the learner buys again.
+//! Paid courses (the `lms_payments` package, with Commerce for the invoice, the item and the promotions, and Payments for
+//! the money). A course with a price is bought on its page: its Buy action invoices the learner and asks Payments for
+//! what is owed on the invoice as a payment of the payment account Learn Settings name; the payment taken enrols them.
+//! Nobody enrols themselves in a paid course they have not paid for; instructors and LMS managers still enrol anyone.
+//! Withdrawing within the refund period, before completing the course, credits the invoice and asks Payments for the
+//! payment back (a person in Payments approves it). A purchase whose payment ended unpaid is cancelled with its invoice.
 //!
-//! Commerce's requests and refunds are its operations, called through the platform's gate in the
-//! learner's transaction as Learn (the `uses` of `packages/lms_payments/package.yaml`), each once per key.
+//! Payments' operations are called through the platform's gate in the learner's transaction as Learn (the `uses` of
+//! `packages/lms_payments/package.yaml`), each once per key. Payments' events are hints: each is claimed once, then the
+//! payment is read and the purchase moved by what it says now; the upkeep reads the payments purchases wait for, so a
+//! lost event changes nothing. On capture Payments itself submits the payment entry against the invoice, once.
 
 use crate::enrollment::{self, ACTIVE, Outcome, WITHDRAWN};
+use crate::notice::{self, Notice};
 use crate::util::{self, b, d, doc_id, elevated, id, load, s, sys};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
 use ferrum_domain::util::{get, money, rows, set};
 use ferrum_kernel::capability::Invocation;
-use ferrum_kernel::{Ctx, Doc, DocHook, Error, HookCtx, Kernel, Result, Tx};
+use ferrum_kernel::outbox::{self, Event};
+use ferrum_kernel::{Ctx, Doc, DocHook, Error, EventSink, HookCtx, Kernel, Result, Tx};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub(crate) const PACKAGE: &str = "lms_payments";
 
-/// Commerce's operations Paid Courses uses: each declared in its package with the versions it was built for.
-pub(crate) const REQUEST_PAYMENT: &str = "commerce.sales_invoice.request_payment";
-pub(crate) const REFUND: &str = "commerce.payment_request.refund";
+/// Payments' operations Paid Courses uses: each declared in its package with the versions it was built for.
+pub(crate) const CREATE: &str = "payments.payment_intent.create";
+/// Declared with the others; Learn voids nothing yet (an ended payment is asked for again, never voided by Learn).
+#[allow(dead_code)]
+pub(crate) const VOID: &str = "payments.payment_intent.void";
+pub(crate) const REFUND: &str = "payments.payment_intent.refund";
 
-/// Commerce's operation `capability` on `input`, as Learn, for `ctx`'s person, in `tx`, once per `key`: the id its result
-/// names under `field`.
-async fn call(k: &Kernel, ctx: &Ctx, tx: &mut Tx, capability: &str, input: Value, key: String, field: &str) -> Result<Uuid> {
-    let done = k.call_tx(&crate::keys::handle(k)?, ctx, tx, &Invocation::new(capability, input).key(key)).await?;
-    done.result[field].as_str().and_then(|v| v.parse().ok()).ok_or_else(|| Error::internal(format!("Commerce answered without its {field}")))
+/// Who claims Payments' events here (`outbox::first_time`).
+const CONSUMER: &str = "lms.course_payments";
+/// A payment still open to the payer, or being taken.
+const LIVE: [&str; 4] = ["Open", "Awaiting Payer", "Processing", "Authorized"];
+/// A payment that took nothing and never will.
+const ENDED: [&str; 3] = ["Voided", "Expired", "Failed"];
+/// What the purchases of a course ask Payments for (`purpose` of the payment).
+const PURPOSE: &str = "course";
+
+/// Payments' operation `capability` on `input`, as Learn, for `ctx`'s person, in `tx`, once per `key`: its result.
+async fn call(k: &Kernel, ctx: &Ctx, tx: &mut Tx, capability: &str, input: Value, key: String) -> Result<Value> {
+    Ok(k.call_tx(&crate::keys::handle(k)?, ctx, tx, &Invocation::new(capability, input).key(key)).await?.result)
 }
 
-/// A submitted request for what is owed on `invoice` through the store's method `gateway`. Key
-/// `course:{invoice}:after:{request}`: the request it replaces (`none` for the first), so asking again after a lapse is a
-/// new request and the same ask again is not.
-async fn request_payment(k: &Kernel, ctx: &Ctx, tx: &mut Tx, invoice: Uuid, after: Option<Uuid>, gateway: &str, payer: &str) -> Result<Uuid> {
-    let input = json!({"id": invoice, "params": {"gateway": gateway, "payer_email": payer}});
-    let after = after.map_or_else(|| "none".to_string(), |r| r.to_string());
-    call(k, ctx, tx, REQUEST_PAYMENT, input, format!("course:{invoice}:after:{after}"), "payment_request").await
+/// The id a result names under `field`.
+fn made(result: &Value, field: &str) -> Result<Uuid> {
+    result[field].as_str().and_then(|v| v.parse().ok()).ok_or_else(|| Error::internal(format!("Payments answered without its {field}")))
 }
 
-/// A Requested refund of `amount` of the paid request `pr` against `credit_note`. Key `course-refund:{purchase}`: a
-/// purchase is refunded once.
-async fn refund(k: &Kernel, ctx: &Ctx, tx: &mut Tx, purchase: Uuid, pr: Uuid, amount: Decimal, credit_note: Option<Uuid>, note: &str) -> Result<Uuid> {
-    let input = json!({"id": pr, "params": {"amount": money(amount), "credit_note": credit_note, "note": note}});
-    call(k, ctx, tx, REFUND, input, format!("course-refund:{purchase}"), "refund").await
+/// A refund of `amount` of the purchase's payment `pi` against `credit_note`, asked once per purchase (key
+/// `course-refund:{purchase}`, or `course-late-refund:{purchase}` for a payment taken after the purchase was cancelled).
+/// With `approve`, Learn approves it where an administrator granted it that; refused that, a person in Payments does.
+async fn refund(
+    k: &Kernel,
+    ctx: &Ctx,
+    tx: &mut Tx,
+    step: &str,
+    purchase: Uuid,
+    pi: Uuid,
+    amount: Decimal,
+    credit_note: Option<Uuid>,
+    note: &str,
+    approve: bool,
+) -> Result<Uuid> {
+    let params = |approve: bool| json!({"id": pi, "params": {"amount": money(amount), "credit_note": credit_note, "reason": "Requested by Customer", "note": util::cut(note, 500), "approve": approve}});
+    let key = format!("{step}:{purchase}");
+    let asked = match approve {
+        true => match call(k, ctx, tx, REFUND, params(true), key.clone()).await {
+            Err(Error::Forbidden(_)) => call(k, ctx, tx, REFUND, params(false), key).await?,
+            other => other?,
+        },
+        false => call(k, ctx, tx, REFUND, params(false), key).await?,
+    };
+    made(&asked, "refund")
 }
 
 const AWAITING: &str = "Awaiting Payment";
@@ -65,18 +94,24 @@ pub(crate) fn installed(ctx: &Ctx) -> bool {
 #[derive(Default)]
 struct Terms {
     company: Option<Uuid>,
-    method: Option<String>,
+    /// The payment account (Payments) courses are paid through.
+    account: Option<Uuid>,
     refund_days: i64,
 }
 
 async fn terms(tx: &mut Tx, tenant: Uuid) -> Result<Terms> {
-    let row: Option<(Option<Uuid>, Option<String>, Option<i64>)> =
-        sqlx::query_as("select lpay_company, lpay_payment_method, lpay_refund_days from e_lms_settings where tenant_id = $1 limit 1")
+    let row: Option<(Option<Uuid>, Option<Uuid>, Option<i64>)> =
+        sqlx::query_as("select lpay_company, lpay_payment_account, lpay_refund_days from e_lms_settings where tenant_id = $1 limit 1")
             .bind(tenant)
             .fetch_optional(&mut **tx)
             .await?;
-    let (company, method, days) = row.unwrap_or_default();
-    Ok(Terms { company, method: method.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()), refund_days: days.unwrap_or(14).max(0) })
+    let (company, account, days) = row.unwrap_or_default();
+    Ok(Terms { company, account, refund_days: days.unwrap_or(14).max(0) })
+}
+
+/// Refused while no payment account is named.
+fn no_account() -> Error {
+    Error::invalid("courses cannot be bought yet: set the course payment account in Learn Settings")
 }
 
 /// The code of the currency courses are sold in: the selling company's.
@@ -167,29 +202,34 @@ pub(crate) async fn offer(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, enro
         }
     }
     let live = enrolled.is_some_and(|e| s(e, "status") != Some(WITHDRAWN));
-    let method = terms(tx, ctx.tenant).await?.method;
+    let account = terms(tx, ctx.tenant).await?.account;
+    let payable = purchase.get("payment_url").is_some_and(|u| !u.is_null());
     Ok(Some(json!({
         "price": tag(amount, currency), "purchase": purchase, "paid": paid,
-        "can_buy": !live && !paid && !blocked && method.is_some() && purchase.get("status").and_then(Value::as_str) != Some(AWAITING),
+        "can_buy": !live && !paid && !blocked && account.is_some() && !(purchase.get("status").and_then(Value::as_str) == Some(AWAITING) && payable),
     })))
 }
 
-/// A purchase as its learner sees it, with the way to pay while it is due.
+/// A purchase as its learner sees it, with the way to pay (`payment_url`, Payments' page) while it may be paid.
 async fn view(k: &Kernel, ctx: &Ctx, tx: &mut Tx, purchase: Uuid) -> Result<Value> {
     let p = load(k, ctx, tx, "LmsCoursePurchase", purchase).await?;
-    let request = match id(&p, "payment_request") {
-        Some(pr) => sqlx::query_as::<_, (String, Option<String>)>("select status, payment_url from e_payment_request where tenant_id = $1 and id = $2")
-            .bind(ctx.tenant)
-            .bind(pr)
-            .fetch_optional(&mut **tx)
-            .await?
-            .map(|(status, url)| json!({"status": status, "payment_url": if s(&p, "status") == Some(AWAITING) { url } else { None }})),
+    let payment_url = match id(&p, "payment").filter(|_| s(&p, "status") == Some(AWAITING)) {
+        Some(pi) => match k.get_tx(&sys(ctx), tx, "PaymentIntent", pi, false).await {
+            Ok(payment) if payable(&payment) => payment.get("pay_url").cloned().filter(|u| !u.is_null()),
+            Ok(_) | Err(Error::NotFound(_)) => None,
+            Err(e) => return Err(e),
+        },
         None => None,
     };
     Ok(json!({
         "id": purchase, "number": p.get("number"), "status": p.get("status"), "amount": p.get("amount"), "paid_at": p.get("paid_at"),
-        "payment": request,
+        "payment_url": payment_url,
     }))
+}
+
+/// Whether a payment may still be paid: live and not being closed.
+fn payable(payment: &Doc) -> bool {
+    LIVE.contains(&s(payment, "status").unwrap_or_default()) && payment.get("closing").is_none_or(Value::is_null)
 }
 
 /// On courses: the Buy action.
@@ -229,6 +269,8 @@ async fn buy(hc: &mut HookCtx<'_>, course: &Doc, codes: &Option<String>) -> Resu
     if !missing.is_empty() {
         return Err(Error::invalid(format!("complete these courses first: {}", missing.join(", "))));
     }
+    // One purchase of a course per learner at a time: two presses of Buy wait for each other, and the second finds the first.
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("lms-buy:{}:{cid}:{learner}", ctx.tenant)).execute(&mut **hc.tx).await?;
     let enrolled: Option<String> = sqlx::query_scalar(
         "select status from e_lms_enrollment where tenant_id = $1 and course = $2 and learner = $3 order by coalesce(cycle, 1) desc limit 1",
     )
@@ -241,28 +283,12 @@ async fn buy(hc: &mut HookCtx<'_>, course: &Doc, codes: &Option<String>) -> Resu
         return Err(Error::invalid("you are enrolled in this course already"));
     }
     let t = terms(hc.tx, ctx.tenant).await?;
-    let method = t.method.clone().ok_or_else(|| Error::invalid("courses cannot be bought yet: set the course payment method in Learn Settings"))?;
+    t.account.ok_or_else(no_account)?;
     let sctx = sys(ctx);
     let purchase = match latest(hc.tx, ctx.tenant, cid, &learner).await? {
         Some((_, st)) if st == PAID => return Err(Error::invalid("you have bought this course: enrol again from its page")),
         Some((p, st)) if st == AWAITING => {
-            let doc = hc.kernel.get_tx(&sctx, hc.tx, "LmsCoursePurchase", p, true).await?;
-            let open: Option<String> = match id(&doc, "payment_request") {
-                Some(pr) => {
-                    sqlx::query_scalar("select status from e_payment_request where tenant_id = $1 and id = $2")
-                        .bind(ctx.tenant)
-                        .bind(pr)
-                        .fetch_optional(&mut **hc.tx)
-                        .await?
-                }
-                None => None,
-            };
-            if open.as_deref() != Some("Initiated") {
-                // The request lapsed or failed: the same invoice is asked for again.
-                let invoice = id(&doc, "sales_invoice").ok_or_else(|| Error::internal("a purchase without its invoice"))?;
-                let inv = get(hc.kernel, &sctx, hc.tx, "SalesInvoice", invoice).await?;
-                ask_for(hc, &inv, id(&doc, "payment_request"), &method, &[p], &learner).await?;
-            }
+            again(hc, &[p], &learner, s(course, "title").unwrap_or_default()).await?;
             p
         }
         _ => {
@@ -279,7 +305,7 @@ async fn buy(hc: &mut HookCtx<'_>, course: &Doc, codes: &Option<String>) -> Resu
             set(&mut v, "sales_invoice", s(&inv, "id").unwrap_or_default());
             set(&mut v, "amount", money(d(&inv, "grand_total")));
             hc.kernel.set_values_tx(&sctx, hc.tx, "LmsCoursePurchase", p, v).await?;
-            ask_for(hc, &inv, None, &method, &[p], &learner).await?;
+            ask_for(hc, &inv, &[p], &learner, &format!("Course: {}", s(course, "title").unwrap_or_default())).await?;
             p
         }
     };
@@ -323,79 +349,226 @@ async fn invoice(hc: &mut HookCtx<'_>, t: &Terms, courses: &[Doc], learner: &str
     get(hc.kernel, &sctx, hc.tx, "SalesInvoice", inv).await
 }
 
-/// Asks for what is outstanding on the purchases' invoice through the store (a bundle's courses share one), in place of
-/// the request `after` when it lapsed.
-async fn ask_for(hc: &mut HookCtx<'_>, inv: &Doc, after: Option<Uuid>, method: &str, purchases: &[Uuid], learner: &str) -> Result<()> {
+/// Asks Payments for what is outstanding on the purchases' invoice (a bundle's courses share one) as a payment of the
+/// account Learn Settings name, and links it to each purchase. Key `course:{source}:{n}`: the lowest purchase of the
+/// invoice and how many payments it has had (0 first; a new number only after the earlier one ended).
+async fn ask_for(hc: &mut HookCtx<'_>, inv: &Doc, purchases: &[Uuid], learner: &str, description: &str) -> Result<()> {
     let sctx = sys(hc.ctx);
-    // Nothing owed on it: Commerce refuses to ask, as any other refusal; this one keeps its own words.
+    let account = terms(hc.tx, hc.ctx.tenant).await?.account.ok_or_else(no_account)?;
+    // Nothing owed on it: Payments is not asked; this refusal keeps its own words.
     if d(inv, "outstanding_amount") <= Decimal::ZERO {
         return Err(Error::invalid("nothing is outstanding on this purchase's invoice"));
     }
-    let request = request_payment(hc.kernel, hc.ctx, hc.tx, doc_id(inv)?, after, method, learner).await?;
+    let source = *purchases.iter().min().ok_or_else(|| Error::internal("a payment for no purchase"))?;
+    let filters = ferrum_kernel::query::parse_filters(&json!([["source_entity", "=", "LmsCoursePurchase"], ["source_id", "=", source.to_string()]]))?;
+    let had = hc.kernel.find_tx(&sctx, hc.tx, "PaymentIntent", &filters, None, 1000).await?.len();
+    let name = util::user(hc.tx, hc.ctx.tenant, learner).await?.map(|u| u.name()).unwrap_or_else(|| learner.to_string());
+    let values = json!({
+        "account": account, "invoice": doc_id(inv)?, "amount": money(d(inv, "outstanding_amount")),
+        "description": util::cut(description, 200), "customer": inv.get("customer"),
+        "source_entity": "LmsCoursePurchase", "source_id": source.to_string(), "purpose": PURPOSE,
+        "payer_email": learner, "payer_name": name,
+    });
+    let payment = made(&call(hc.kernel, hc.ctx, hc.tx, CREATE, json!({"values": values}), format!("course:{source}:{had}")).await?, "id")?;
     for p in purchases {
         let mut v = Doc::new();
-        set(&mut v, "payment_request", request.to_string());
+        set(&mut v, "payment", payment.to_string());
         hc.kernel.set_values_tx(&sctx, hc.tx, "LmsCoursePurchase", *p, v).await?;
     }
     Ok(())
 }
 
-/// On payment entries: a course paid enrols its learner (again, if they had withdrawn).
-pub struct PaidHook;
-
-#[async_trait]
-impl DocHook for PaidHook {
-    async fn on_submit(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
-        let Some(pr) = id(doc, "commerce_payment_request") else { return Ok(()) };
-        // One purchase, or each course of a bundle bought on the one invoice.
-        let found: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
-            "select id, course, learner from e_lms_course_purchase where tenant_id = $1 and payment_request = $2 and status = 'Awaiting Payment' \
-             order by id for update",
-        )
-        .bind(hc.ctx.tenant)
-        .bind(pr)
-        .fetch_all(&mut **hc.tx)
-        .await?;
-        for (purchase, course, learner) in found {
-            paid(hc, purchase, course, &learner).await?;
+/// Purchases still awaiting payment bought again: their payment, read now (locked), is answered while it may be paid;
+/// one that ended is asked for again on the same invoice; one taken is followed (the purchases become Paid).
+async fn again(hc: &mut HookCtx<'_>, purchases: &[Uuid], learner: &str, what: &str) -> Result<()> {
+    let sctx = sys(hc.ctx);
+    let first = *purchases.iter().min().ok_or_else(|| Error::internal("no purchase"))?;
+    let doc = hc.kernel.get_tx(&sctx, hc.tx, "LmsCoursePurchase", first, true).await?;
+    let invoice = id(&doc, "sales_invoice").ok_or_else(|| Error::internal("a purchase without its invoice"))?;
+    let status = match id(&doc, "payment") {
+        Some(pi) => {
+            let payment = hc.kernel.get_tx(&sctx, hc.tx, "PaymentIntent", pi, true).await?;
+            if payable(&payment) {
+                return Ok(());
+            }
+            s(&payment, "status").unwrap_or_default().to_string()
         }
-        Ok(())
+        None => "Voided".to_string(),
+    };
+    if ENDED.contains(&status.as_str()) {
+        let inv = get(hc.kernel, &sctx, hc.tx, "SalesInvoice", invoice).await?;
+        let description = if purchases.len() > 1 { format!("Courses: {what}") } else { format!("Course: {what}") };
+        return ask_for(hc, &inv, purchases, learner, &description).await;
     }
+    follow(hc.kernel, hc.ctx, hc.tx, first).await
 }
 
-/// A purchase paid: its learner enrolled (again, if they had withdrawn).
-async fn paid(hc: &mut HookCtx<'_>, purchase: Uuid, course: Uuid, learner: &str) -> Result<()> {
-    let engine = elevated(hc.ctx);
-    let sctx = sys(hc.ctx);
-    let mut v = Doc::new();
-    set(&mut v, "status", PAID);
-    set(&mut v, "paid_at", util::ts(util::now()));
-    hc.kernel.set_values_tx(&sctx, hc.tx, "LmsCoursePurchase", purchase, v).await?;
-    let enrolment = match enrollment::try_enroll(hc.kernel, &engine, hc.tx, course, learner, None).await? {
+/// Brings the purchases of `source`'s invoice in step with their payment as it reads now (all locked, in `tx`): taken,
+/// each purchase awaiting it is Paid and its learner enrolled (each course once); ended, each is Cancelled and the invoice
+/// cancelled while nothing of it is paid; taken for purchases already cancelled (a late payment), all of it goes back.
+pub(crate) async fn follow(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> Result<()> {
+    let sctx = sys(ctx);
+    let invoice: Option<Option<Uuid>> = sqlx::query_scalar("select sales_invoice from e_lms_course_purchase where tenant_id = $1 and id = $2")
+        .bind(ctx.tenant)
+        .bind(source)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(Some(invoice)) = invoice else { return Ok(()) };
+    let purchases: Vec<(Uuid, Uuid, String, String, Option<Uuid>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+        "select id, course, learner, status, enrollment, payment, payment_refund from e_lms_course_purchase where tenant_id = $1 and sales_invoice = $2 \
+         order by id for update",
+    )
+    .bind(ctx.tenant)
+    .bind(invoice)
+    .fetch_all(&mut **tx)
+    .await?;
+    let Some(pi) = purchases.iter().find_map(|p| p.5) else { return Ok(()) };
+    let payment = k.get_tx(&sctx, tx, "PaymentIntent", pi, true).await?;
+    let status = s(&payment, "status").unwrap_or_default();
+    if status == "Captured" {
+        let mut late = Vec::new();
+        for (purchase, course, learner, st, enrolment, _, refunded) in &purchases {
+            if st == AWAITING {
+                let mut v = Doc::new();
+                set(&mut v, "status", PAID);
+                set(&mut v, "paid_at", util::ts(util::now()));
+                k.set_values_tx(&sctx, tx, "LmsCoursePurchase", *purchase, v).await?;
+                // Each course once: a purchase that has its enrolment already is skipped.
+                if enrolment.is_none() {
+                    enrol(k, ctx, tx, *purchase, *course, learner).await?;
+                }
+            } else if st == CANCELLED && refunded.is_none() {
+                late.push(*purchase);
+            }
+        }
+        if !late.is_empty() {
+            give_back(k, ctx, tx, &late, pi, &payment).await?;
+        }
+    } else if ENDED.contains(&status) {
+        let mut cancelled = false;
+        for (purchase, _, _, st, _, _, _) in &purchases {
+            if st == AWAITING {
+                let mut v = Doc::new();
+                set(&mut v, "status", CANCELLED);
+                k.set_values_tx(&sctx, tx, "LmsCoursePurchase", *purchase, v).await?;
+                cancelled = true;
+            }
+        }
+        if cancelled {
+            cancel_unpaid(k, &elevated(ctx), tx, invoice).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A payment taken for purchases already cancelled (it arrived late): all of it is asked back, approved by Learn where
+/// an administrator granted it that, and the learner told.
+async fn give_back(k: &Kernel, ctx: &Ctx, tx: &mut Tx, purchases: &[Uuid], pi: Uuid, payment: &Doc) -> Result<()> {
+    let sctx = sys(ctx);
+    let first = *purchases.iter().min().ok_or_else(|| Error::internal("no purchase"))?;
+    let p = k.get_tx(&sctx, tx, "LmsCoursePurchase", first, true).await?;
+    let amount = d(payment, "captured_amount");
+    if amount <= Decimal::ZERO {
+        return Ok(());
+    }
+    let title: String = sqlx::query_scalar("select title from e_lms_course where tenant_id = $1 and id = $2")
+        .bind(ctx.tenant)
+        .bind(id(&p, "course"))
+        .fetch_optional(&mut **tx)
+        .await?
+        .unwrap_or_default();
+    let note = format!("The payment for {title} arrived after the purchase was cancelled");
+    let back = refund(k, ctx, tx, "course-late-refund", first, pi, amount, None, &note, true).await?;
+    for purchase in purchases {
+        let mut v = Doc::new();
+        set(&mut v, "payment_refund", back.to_string());
+        k.set_values_tx(&sctx, tx, "LmsCoursePurchase", *purchase, v).await?;
+    }
+    let n = Notice {
+        title: format!("Your payment for {title} goes back"),
+        body: format!(
+            "Your payment for {title} arrived after the purchase was cancelled, so all of it goes back to you. Buy the course again from its page to take it."
+        ),
+        entity: "LmsCoursePurchase",
+        record: first,
+    };
+    notice::send(k, ctx, tx, &[s(&p, "learner").unwrap_or_default().to_string()], &n).await?;
+    Ok(())
+}
+
+/// The purchases' invoice cancelled while nothing of it is paid (a payment that ended).
+async fn cancel_unpaid(k: &Kernel, engine: &Ctx, tx: &mut Tx, invoice: Uuid) -> Result<()> {
+    let inv = k.get_tx(&sys(engine), tx, "SalesInvoice", invoice, true).await?;
+    if inv.get("docstatus").and_then(Value::as_i64) == Some(1) && d(&inv, "outstanding_amount") == d(&inv, "grand_total") {
+        k.cancel_tx(engine, tx, "SalesInvoice", invoice, None).await?;
+    }
+    Ok(())
+}
+
+/// A purchase paid: its learner enrolled (again, if they had withdrawn), and the enrolment kept on it.
+async fn enrol(k: &Kernel, ctx: &Ctx, tx: &mut Tx, purchase: Uuid, course: Uuid, learner: &str) -> Result<()> {
+    let engine = elevated(ctx);
+    let sctx = sys(ctx);
+    let enrolment = match enrollment::try_enroll(k, &engine, tx, course, learner, None).await? {
         Outcome::Enrolled(e) => Some(doc_id(&e)?),
         Outcome::Already(e) => {
             let eid: Uuid = e["id"].as_str().and_then(|v| v.parse().ok()).ok_or_else(|| Error::internal("enrolment without id"))?;
             if e["status"] == json!(WITHDRAWN) {
                 let mut back = Doc::new();
                 set(&mut back, "status", ACTIVE);
-                hc.kernel.update_tx(&engine, hc.tx, "LmsEnrollment", eid, back, None).await?;
-                let fresh = util::load_locked(hc.kernel, hc.ctx, hc.tx, "LmsEnrollment", eid).await?;
-                enrollment::refresh(hc.kernel, hc.ctx, hc.tx, &fresh, None).await?;
+                k.update_tx(&engine, tx, "LmsEnrollment", eid, back, None).await?;
+                let fresh = util::load_locked(k, ctx, tx, "LmsEnrollment", eid).await?;
+                enrollment::refresh(k, ctx, tx, &fresh, None).await?;
             }
             Some(eid)
         }
         Outcome::Refused(why) => {
             // Paid but not enrolled (the learner's account was closed meanwhile): a person settles it.
-            tracing::warn!(tenant = %hc.ctx.tenant, %purchase, "a paid course could not enrol its learner: {why}");
+            tracing::warn!(tenant = %ctx.tenant, %purchase, "a paid course could not enrol its learner: {why}");
             None
         }
     };
     if let Some(e) = enrolment {
         let mut v = Doc::new();
         set(&mut v, "enrollment", e.to_string());
-        hc.kernel.set_values_tx(&sctx, hc.tx, "LmsCoursePurchase", purchase, v).await?;
+        k.set_values_tx(&sctx, tx, "LmsCoursePurchase", purchase, v).await?;
     }
     Ok(())
+}
+
+/// Payments' events about course payments: claimed once each, then the payment read and the purchases followed (never by
+/// the event's own topic: it is a hint).
+pub struct CoursePayments;
+
+#[async_trait]
+impl EventSink for CoursePayments {
+    fn name(&self) -> &'static str {
+        "course_payments"
+    }
+
+    async fn on_event(&self, k: &Kernel, ev: &Event) -> Result<()> {
+        let topic = ev.topic.strip_prefix("payments.").unwrap_or_default();
+        let ours = ev.payload.get("source_entity").and_then(Value::as_str) == Some("LmsCoursePurchase")
+            && ev.payload.get("purpose").and_then(Value::as_str) == Some(PURPOSE);
+        if !ours || !matches!(topic, "intent_captured" | "intent_capture_reversed" | "intent_voided" | "intent_expired" | "intent_failed") {
+            return Ok(());
+        }
+        let Some(source) = ev.payload.get("source_id").and_then(Value::as_str).and_then(|v| v.parse::<Uuid>().ok()) else { return Ok(()) };
+        let schema = k.registry.schema(ev.tenant_id).await?;
+        if !schema.packages.iter().any(|p| p == PACKAGE) {
+            return Ok(());
+        }
+        let ctx = Ctx::system(ev.tenant_id, schema);
+        ferrum_kernel::with_retry(|| async {
+            let mut tx = k.db.tenant_tx(ev.tenant_id).await?;
+            if outbox::first_time(&mut tx, ev.tenant_id, CONSUMER, ev.id).await? {
+                follow(k, &ctx, &mut tx, source).await?;
+            }
+            tx.commit().await?;
+            Ok(())
+        })
+        .await
+    }
 }
 
 /// On sales invoices: a credit note against a course's invoice made in the store (the store's own
@@ -463,7 +636,7 @@ impl DocHook for EnrollmentHook {
         if !refundable(paid_at, util::now(), t.refund_days) {
             return Ok(());
         }
-        let (Some(pr), Some(invoice)) = (id(&p, "payment_request"), id(&p, "sales_invoice")) else { return Ok(()) };
+        let (Some(pi), Some(invoice)) = (id(&p, "payment"), id(&p, "sales_invoice")) else { return Ok(()) };
         let inv = get(hc.kernel, &sctx, hc.tx, "SalesInvoice", invoice).await?;
         let note = credit(hc, &inv).await?;
         let paid = d(&p, "amount");
@@ -472,10 +645,15 @@ impl DocHook for EnrollmentHook {
         set(&mut v, "status", REFUNDING);
         set(&mut v, "credit_note", s(&note, "id").unwrap_or_default());
         if owed_back > Decimal::ZERO {
-            let who = s(doc, "learner_name").unwrap_or(learner);
-            let why = format!("{who} withdrew from the course within the refund period");
-            let refund = refund(hc.kernel, hc.ctx, hc.tx, purchase, pr, owed_back, id(&note, "id"), &why).await?;
-            set(&mut v, "refund", refund.to_string());
+            let title: String = sqlx::query_scalar("select title from e_lms_course where tenant_id = $1 and id = $2")
+                .bind(hc.ctx.tenant)
+                .bind(course)
+                .fetch_optional(&mut **hc.tx)
+                .await?
+                .unwrap_or_default();
+            let why = format!("Withdrew from {title} within {} days", t.refund_days);
+            let back = refund(hc.kernel, hc.ctx, hc.tx, "course-refund", purchase, pi, owed_back, id(&note, "id"), &why, false).await?;
+            set(&mut v, "payment_refund", back.to_string());
         }
         hc.kernel.set_values_tx(&sctx, hc.tx, "LmsCoursePurchase", purchase, v).await
     }
@@ -500,42 +678,74 @@ async fn credit(hc: &mut HookCtx<'_>, inv: &Doc) -> Result<Doc> {
     get(hc.kernel, &sctx, hc.tx, "SalesInvoice", note).await
 }
 
-/// Purchases whose payment request lapsed, failed or was cancelled a day ago or more, unpaid: they
-/// are cancelled, and so is their invoice while nothing was paid on it.
-pub(crate) async fn cancel_lapsed(k: &Kernel, ctx: &Ctx) -> Result<usize> {
+/// Upkeep of course payments, for a workspace with Paid Courses: every purchase awaiting a payment is followed by
+/// reading it (one per invoice), so a lost event changes nothing. First, the upgrade step: purchases of before Payments
+/// (the old `payment_request` link, no payment) that still wait are cancelled once, with their invoice while unpaid:
+/// their old requests can no longer be paid.
+pub(crate) async fn upkeep(k: &Kernel, ctx: &Ctx) -> Result<usize> {
     if !installed(ctx) {
         return Ok(0);
     }
+    let mut done = old_purchases(k, ctx).await?;
     let mut tx = k.db.tenant_tx(ctx.tenant).await?;
-    let lapsed: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-        "select p.id, p.sales_invoice from e_lms_course_purchase p join e_payment_request r on r.tenant_id = p.tenant_id and r.id = p.payment_request \
-         where p.tenant_id = $1 and p.status = 'Awaiting Payment' and r.status in ('Expired', 'Failed', 'Cancelled') \
-         and r.updated_at < now() - interval '1 day' order by p.id limit 200",
+    let due: Vec<Uuid> = sqlx::query_scalar(
+        "select min(id::text)::uuid from e_lms_course_purchase where tenant_id = $1 and status = 'Awaiting Payment' and payment is not null \
+         group by sales_invoice order by 1 limit 200",
     )
     .bind(ctx.tenant)
     .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
+    for source in due {
+        ferrum_kernel::with_retry(|| async {
+            let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+            follow(k, ctx, &mut tx, source).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+        .await?;
+        done += 1;
+    }
+    Ok(done)
+}
+
+/// The upgrade step: purchases awaiting an old Commerce request (a column the platform keeps after the field went) and no
+/// payment are cancelled, each once, with their invoice while nothing of it is paid.
+async fn old_purchases(k: &Kernel, ctx: &Ctx) -> Result<usize> {
+    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    let old: bool = sqlx::query_scalar(
+        "select exists (select 1 from information_schema.columns where table_schema = current_schema() and table_name = 'e_lms_course_purchase' \
+         and column_name = 'payment_request')",
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    let ids: Vec<(Uuid, Option<Uuid>)> = if old {
+        sqlx::query_as(
+            "select id, sales_invoice from e_lms_course_purchase where tenant_id = $1 and status = 'Awaiting Payment' and payment_request is not null \
+             and payment is null order by id limit 200",
+        )
+        .bind(ctx.tenant)
+        .fetch_all(&mut *tx)
+        .await?
+    } else {
+        vec![]
+    };
+    tx.commit().await?;
     let engine = elevated(ctx);
-    for (purchase, invoice) in &lapsed {
-        if let Some(inv) = invoice {
-            let row: Option<(i16, Decimal, Decimal)> =
-                sqlx::query_as("select docstatus, outstanding_amount, grand_total from e_sales_invoice where tenant_id = $1 and id = $2")
-                    .bind(ctx.tenant)
-                    .bind(inv)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-            if let Some((1, outstanding, total)) = row
-                && outstanding == total
-            {
-                k.cancel_tx(&engine, &mut tx, "SalesInvoice", *inv, None).await?;
+    for (purchase, invoice) in &ids {
+        let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+        let p = k.get_tx(ctx, &mut tx, "LmsCoursePurchase", *purchase, true).await?;
+        if s(&p, "status") == Some(AWAITING) {
+            let mut v = Doc::new();
+            set(&mut v, "status", CANCELLED);
+            k.set_values_tx(ctx, &mut tx, "LmsCoursePurchase", *purchase, v).await?;
+            if let Some(inv) = invoice {
+                cancel_unpaid(k, &engine, &mut tx, *inv).await?;
             }
         }
-        let mut v = Doc::new();
-        set(&mut v, "status", CANCELLED);
-        k.set_values_tx(ctx, &mut tx, "LmsCoursePurchase", *purchase, v).await?;
+        tx.commit().await?;
     }
-    tx.commit().await?;
-    Ok(lapsed.len())
+    Ok(ids.len())
 }
 
 // ───────────────────────────── bundles ─────────────────────────────
@@ -590,11 +800,16 @@ async fn buy_bundle(hc: &mut HookCtx<'_>, bundle: &Doc, codes: &Option<String>) 
     let me = doc_id(bundle)?;
     let learner = ctx.email.to_lowercase();
     let t = terms(hc.tx, ctx.tenant).await?;
-    let method = t.method.clone().ok_or_else(|| Error::invalid("courses cannot be bought yet: set the course payment method in Learn Settings"))?;
+    t.account.ok_or_else(no_account)?;
     let sctx = sys(ctx);
-    // Still awaiting payment: the same invoice is asked for again.
-    let waiting: Vec<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
-        "select id, sales_invoice, payment_request from e_lms_course_purchase where tenant_id = $1 and bundle = $2 and lower(learner) = $3 \
+    let title = s(bundle, "title").unwrap_or_default().to_string();
+    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("lms-buy-bundle:{}:{me}:{learner}", ctx.tenant))
+        .execute(&mut **hc.tx)
+        .await?;
+    // Still awaiting payment: the same payment is answered, or the same invoice asked for again.
+    let waiting: Vec<Uuid> = sqlx::query_scalar(
+        "select id from e_lms_course_purchase where tenant_id = $1 and bundle = $2 and lower(learner) = $3 \
          and status = 'Awaiting Payment' order by id for update",
     )
     .bind(ctx.tenant)
@@ -602,23 +817,9 @@ async fn buy_bundle(hc: &mut HookCtx<'_>, bundle: &Doc, codes: &Option<String>) 
     .bind(&learner)
     .fetch_all(&mut **hc.tx)
     .await?;
-    if let Some((_, Some(invoice), request)) = waiting.first().cloned() {
-        let open: Option<String> = match request {
-            Some(pr) => {
-                sqlx::query_scalar("select status from e_payment_request where tenant_id = $1 and id = $2")
-                    .bind(ctx.tenant)
-                    .bind(pr)
-                    .fetch_optional(&mut **hc.tx)
-                    .await?
-            }
-            None => None,
-        };
-        let ids: Vec<Uuid> = waiting.iter().map(|w| w.0).collect();
-        if open.as_deref() != Some("Initiated") {
-            let inv = get(hc.kernel, &sctx, hc.tx, "SalesInvoice", invoice).await?;
-            ask_for(hc, &inv, request, &method, &ids, &learner).await?;
-        }
-        return bundle_view(hc.kernel, ctx, hc.tx, &ids).await;
+    if !waiting.is_empty() {
+        again(hc, &waiting, &learner, &title).await?;
+        return bundle_view(hc.kernel, ctx, hc.tx, &waiting).await;
     }
     let mut courses = Vec::new();
     for row in rows(bundle, "courses") {
@@ -665,7 +866,7 @@ async fn buy_bundle(hc: &mut HookCtx<'_>, bundle: &Doc, codes: &Option<String>) 
         set(&mut input, "amount", money(share));
         ids.push(doc_id(&hc.kernel.insert_tx(&sctx, hc.tx, "LmsCoursePurchase", input).await?)?);
     }
-    ask_for(hc, &inv, None, &method, &ids, &learner).await?;
+    ask_for(hc, &inv, &ids, &learner, &format!("Courses: {title}")).await?;
     bundle_view(hc.kernel, ctx, hc.tx, &ids).await
 }
 

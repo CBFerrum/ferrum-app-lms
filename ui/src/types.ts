@@ -96,8 +96,8 @@ export interface Purchase {
   status: PurchaseStatus;
   amount: string | null;
   paid_at: string | null;
-  /** The store's request for the money; its address while it is still due. */
-  payment: { status: string; payment_url: string | null } | null;
+  /** Payments' page for the money, while it may still be paid. */
+  payment_url: string | null;
 }
 
 /** A paid course as the signed-in learner sees it. */
