@@ -117,7 +117,7 @@ async fn join(hc: &mut HookCtx<'_>, course: &Doc, cohort: Uuid, me: &str) -> Res
         _ => {}
     }
     if current.as_ref().is_none_or(|(_, st, _)| st != ACTIVE)
-        && let Some(refusal) = enrollment::self_enrol_blocker(ctx, hc.tx, course, me).await?
+        && let Some(refusal) = enrollment::self_enrol_blocker(k, ctx, hc.tx, course, me).await?
     {
         return Err(refusal);
     }
@@ -244,7 +244,7 @@ async fn place(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, cohort: Uuid, l
         }
         Some((e, _, _)) => {
             // Withdrawn: back in, as `reactivate` does it.
-            if let Some(refusal) = enrollment::self_enrol_blocker(ctx, tx, course, learner).await? {
+            if let Some(refusal) = enrollment::self_enrol_blocker(k, ctx, tx, course, learner).await? {
                 return left(&enrollment::reason(&refusal));
             }
             k.update_tx(&elevated(ctx), tx, "LmsEnrollment", e, set(&[("status", json!(ACTIVE)), ("cohort", json!(cohort.to_string()))]), None).await?;
@@ -253,7 +253,7 @@ async fn place(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, cohort: Uuid, l
             Ok(Placed::Took(e))
         }
         None => {
-            if let Some(refusal) = enrollment::self_enrol_blocker(ctx, tx, course, learner).await? {
+            if let Some(refusal) = enrollment::self_enrol_blocker(k, ctx, tx, course, learner).await? {
                 return left(&enrollment::reason(&refusal));
             }
             match enrollment::try_enroll_with(k, &sys(ctx), tx, course_id, learner, Some(cohort), Doc::new()).await? {

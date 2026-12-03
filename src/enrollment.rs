@@ -186,7 +186,7 @@ impl DocHook for EnrollmentHook {
                     if !missing.is_empty() {
                         return Err(Error::invalid(format!("complete these courses first: {}", missing.join(", "))));
                     }
-                    crate::payments::check_paid(ctx, hc.tx, &course, s(doc, "learner").unwrap_or_default()).await?;
+                    crate::payments::check_paid(k, ctx, hc.tx, &course, s(doc, "learner").unwrap_or_default()).await?;
                 }
                 if let Some(cohort) = id(doc, "cohort") {
                     check_cohort(ctx, hc.tx, &course, cohort, Some(me), author).await?;
@@ -253,7 +253,7 @@ async fn check_new(k: &Kernel, ctx: &Ctx, tx: &mut Tx, doc: &Doc) -> Result<()> 
         _ if author => {}
         _ => return Err(Error::invalid("the course is not open for enrolment yet")),
     }
-    if !author && let Some(refusal) = self_enrol_blocker(ctx, tx, &course, learner).await? {
+    if !author && let Some(refusal) = self_enrol_blocker(k, ctx, tx, &course, learner).await? {
         return Err(refusal);
     }
     if let Some(cohort) = id(doc, "cohort") {
@@ -266,7 +266,7 @@ async fn check_new(k: &Kernel, ctx: &Ctx, tx: &mut Tx, doc: &Doc) -> Result<()> 
 /// not open, is for the workspace's own people, is by invitation, has prerequisites unmet or is paid and not paid for.
 /// The rules of a self-enrolment, one copy for a person's own enrolment (`check_new`) and for a learning path that
 /// enrols someone as the system (`catalog::advance`), whoever triggered it.
-pub async fn self_enrol_blocker(ctx: &Ctx, tx: &mut Tx, course: &Doc, learner: &str) -> Result<Option<Error>> {
+pub async fn self_enrol_blocker(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, learner: &str) -> Result<Option<Error>> {
     match s(course, "status") {
         Some("Archived") => return Ok(Some(Error::invalid("the course is archived and takes no new enrolments"))),
         Some("Published") => {}
@@ -287,7 +287,7 @@ pub async fn self_enrol_blocker(ctx: &Ctx, tx: &mut Tx, course: &Doc, learner: &
     if !missing.is_empty() {
         return Ok(Some(Error::field("course", format!("complete these courses first: {}", missing.join(", ")))));
     }
-    match crate::payments::check_paid(ctx, tx, course, learner).await {
+    match crate::payments::check_paid(k, ctx, tx, course, learner).await {
         Ok(()) => Ok(None),
         Err(e @ Error::Validation(_)) => Ok(Some(e)),
         Err(e) => Err(e),

@@ -292,9 +292,17 @@ async fn course_page(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, audience:
         None => None,
     };
     let price = payments::price(ctx, tx, course).await?.map(|(amount, currency)| payments::tag(amount, currency));
+    // A paid course a subscription includes for the signed-in learner: enrolled without buying; else where to subscribe.
+    let (included, subscribe_url) = match (&price, audience) {
+        (Some(_), Audience::Members) if !ctx.is_system && !ctx.email.is_empty() => {
+            (crate::subscriptions::included(k, ctx, tx, course, &ctx.email).await?, crate::subscriptions::subscribe_url(k, ctx, tx).await?)
+        }
+        (Some(_), _) => (false, crate::subscriptions::subscribe_url(k, ctx, tx).await?),
+        (None, _) => (false, None),
+    };
     Ok(json!({
         "id": me, "slug": course.get("slug"), "title": course.get("title"), "summary": course.get("summary"), "description": course.get("description"),
-        "price": price,
+        "price": price, "included": included, "subscribe_url": subscribe_url,
         "cover_image": course.get("cover_image"), "level": course.get("level"), "tags": util::tag_list(s(course, "tags").unwrap_or_default()),
         "category": category, "estimated_hours": course.get("estimated_hours"), "lessons": course.get("lesson_count"),
         "total_minutes": course.get("total_minutes"), "certificate": course.get("issue_certificate"), "published_at": course.get("published_at"),

@@ -133,15 +133,24 @@ async fn latest(tx: &mut Tx, tenant: Uuid, course: Uuid, learner: &str) -> Resul
     .await?)
 }
 
-/// Refuses someone's own enrolment in a paid course they have not paid for.
-pub(crate) async fn check_paid(ctx: &Ctx, tx: &mut Tx, course: &Doc, learner: &str) -> Result<()> {
+/// Refuses someone's own enrolment in a paid course they have not paid for, unless a subscription includes it for them
+/// (Course Subscriptions, `subscriptions.rs`).
+pub(crate) async fn check_paid(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, learner: &str) -> Result<()> {
     if price(ctx, tx, course).await?.is_none() {
         return Ok(());
     }
-    match latest(tx, ctx.tenant, doc_id(course)?, learner).await? {
-        Some((_, st)) if st == PAID => Ok(()),
-        _ => Err(Error::field("course", "this course is paid: buy it on its page")),
+    if let Some((_, st)) = latest(tx, ctx.tenant, doc_id(course)?, learner).await?
+        && st == PAID
+    {
+        return Ok(());
     }
+    if crate::subscriptions::included(k, ctx, tx, course, learner).await? {
+        return Ok(());
+    }
+    Err(match crate::subscriptions::subscribe_url(k, ctx, tx).await? {
+        Some(url) => Error::field("course", format!("this course is paid: buy it on its page, or subscribe at {url}")),
+        None => Error::field("course", "this course is paid: buy it on its page"),
+    })
 }
 
 /// What the course page shows of a sale: the price, the learner's purchase while it matters, and

@@ -749,5 +749,7 @@
   "Check your mail": "تحقّق من بريدك",
   "We sent a sign-in code to {email}. Sign in with it and you are enrolled in {course}.": "أرسلنا رمز تسجيل الدخول إلى {email}. سجّل الدخول به وستُسجَّل في {course}.",
   "Try again": "حاول مرة أخرى",
-  "Sign in": "تسجيل الدخول"
+  "Sign in": "تسجيل الدخول",
+  "Enrol (included in your subscription)": "سجّل (مشمول في اشتراكك)",
+  "Or subscribe": "أو اشترك"
 }

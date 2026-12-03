@@ -116,6 +116,11 @@ function BuyBox({ c, sale, left }: { c: CoursePage; sale: Sale; left: boolean })
           <Button variant="primary" loading={go.isPending} onClick={() => (setProblem(null), go.mutate())}>
             {due ? tr("Try again") : tr("Buy for {price}", { price })}
           </Button>
+          {c.subscribe_url && /^https?:\/\//.test(c.subscribe_url) && (
+            <a className="btn btn-ghost btn-md" href={c.subscribe_url}>
+              {tr("Or subscribe")}
+            </a>
+          )}
         </div>
       </>
     );
@@ -187,7 +192,7 @@ function Box({ c, slug }: { c: CoursePage; slug: string }) {
   };
   const sum = totals(c.chapters);
   // A paid course is bought before it is enrolled in (its instructors try it without paying).
-  const unpaid = !!c.sale && !c.sale.paid && !c.is_author && (!p || p.status === "Withdrawn");
+  const unpaid = !!c.sale && !c.sale.paid && !c.is_author && !c.included && (!p || p.status === "Withdrawn");
 
   return (
     <>
@@ -273,7 +278,7 @@ function Box({ c, slug }: { c: CoursePage; slug: string }) {
                 </Button>
               ) : (
                 <Button variant="primary" loading={join.isPending} onClick={() => (setProblem(null), join.mutate())}>
-                  {tr("Enrol")}
+                  {c.included ? tr("Enrol (included in your subscription)") : tr("Enrol")}
                 </Button>
               )}
               {mine && (

@@ -433,6 +433,7 @@ credits live attendance, enrols by rule and enrols again before certificates exp
 | With | How | Needs |
 |---|---|---|
 | **Commerce and ERP** | Paid Courses: purchases, invoices, payment requests, promotions, credit notes and refunds | The Paid Courses connector, Commerce `>=0.13`, a selling company and a payment method |
+| **Finance (Course Subscriptions)** | A course included in a subscription's access: a learner whose customer holds it, or who was given a seat of a customer who holds it, enrols without buying; seats kept by LMS Managers, never more than the subscription holds; new enrolments stop when it lapses | The Course Subscriptions connector and an ERP with Finance 0.3 |
 | **Comms** | Meetings for live sessions and attendance read from them | Comms with a meeting server (otherwise a typed link and hand-marked attendance) |
 | **HR** | Enrolment rules by employee fields; manager team reports; completed courses on the employee's training record | The HR app |
 | **Mail** | Email notices | Mail installed and *Email Notifications* on |

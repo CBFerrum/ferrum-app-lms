@@ -42,6 +42,7 @@ mod rules;
 pub mod scorm;
 mod signup;
 mod site;
+mod subscriptions;
 mod util;
 mod venue;
 mod video;
@@ -112,6 +113,10 @@ pub fn register(hooks: &mut HookRegistry) {
     hooks.scoped(&[evaluation::PACKAGE.to_string()], |h| {
         h.add_event_sink(Arc::new(evaluation::Scores));
     });
+    // The connector with Finance's subscriptions: seats, only where Course Subscriptions is installed.
+    hooks.scoped(&[subscriptions::PACKAGE.to_string()], |h| {
+        h.register("LmsSeat", Arc::new(subscriptions::SeatHook));
+    });
     // The connector with Commerce: only where Paid Courses is installed.
     hooks.scoped(&[payments::PACKAGE.to_string()], |h| {
         h.register("LmsCourse", Arc::new(payments::CourseHook))
@@ -133,6 +138,10 @@ pub const HR_CONNECTOR_MANIFEST: &str = include_str!("../connectors/hr/app.yaml"
 /// The manifest of the connector app with Forms (`connectors/forms/app.yaml`): its package is `lms_forms`, its code this
 /// crate's (`evaluation.rs`). It ships with Learn.
 pub const FORMS_CONNECTOR_MANIFEST: &str = include_str!("../connectors/forms/app.yaml");
+
+/// The manifest of the connector app with Finance's subscriptions (`connectors/subscriptions/app.yaml`): its package is
+/// `lms_subscriptions`, its code this crate's (`subscriptions.rs`). It ships with Learn.
+pub const SUBSCRIPTIONS_MANIFEST: &str = include_str!("../connectors/subscriptions/app.yaml");
 
 /// This app's reports.
 pub fn reports() -> Vec<Arc<dyn ReportSource>> {
@@ -251,6 +260,13 @@ mod tests {
         assert!(evaluated.warnings.is_empty(), "{:?}", evaluated.warnings);
         assert!(evaluated.entity("LmsCourse").is_some_and(|c| c.field("lfrm_score").is_some() && c.field("lfrm_answers").is_some()));
         assert!(super::FORMS_CONNECTOR_MANIFEST.contains("packages: [lms_forms]"));
+        // The connector with Finance asks Finance's access check through the gate (Finance 0.3 is not on ERP's main: its
+        // catalog is checked at the pin), at the version it was built for.
+        let subs =
+            super::packages().expect("app packages").into_iter().find(|p| p.name() == super::subscriptions::PACKAGE).expect("Course Subscriptions ships");
+        let uses: Vec<(&str, &str)> = subs.manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
+        assert_eq!(uses, [(super::subscriptions::HOLDS, "^0.3")]);
+        assert!(super::SUBSCRIPTIONS_MANIFEST.contains("packages: [lms_subscriptions]"));
         let schema = ferrum_meta::effective::build(&catalog, &["lms".to_string()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
         assert!(schema.warnings.is_empty(), "{:?}", schema.warnings);
         assert!(schema.entity("LmsCertificate").is_some_and(|e| e.print_template.is_some()), "the certificate print template ships");

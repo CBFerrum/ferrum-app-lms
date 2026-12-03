@@ -1,0 +1,14 @@
+- name: LmsSeat
+  label: Seat
+  kind: master
+  module: learn
+  title_field: learner
+  description: "A place a customer's subscription gives to one learner: while the customer holds the access, the learner enrols in its courses without buying."
+  agent: {money: false, decides: true, sends: false}
+  fields:
+    - {name: access, type: link, to: SubscriptionAccess, required: true, in_list: true, in_filter: true}
+    - {name: customer, type: link, to: Customer, required: true, in_list: true, in_filter: true}
+    - {name: learner, type: email, required: true, in_list: true}
+    - {name: assigned_by, type: data, read_only: true}
+  indexes: [[access, customer], [learner]]
+  list: {columns: [learner, customer, access], sort: learner asc}

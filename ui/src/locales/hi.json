@@ -749,5 +749,7 @@
   "Check your mail": "अपना मेल देखें",
   "We sent a sign-in code to {email}. Sign in with it and you are enrolled in {course}.": "हमने {email} पर एक साइन-इन कोड भेजा है। उससे साइन इन करें और आप {course} में नामांकित हो जाएँगे।",
   "Try again": "फिर से कोशिश करें",
-  "Sign in": "साइन इन करें"
+  "Sign in": "साइन इन करें",
+  "Enrol (included in your subscription)": "नामांकन करें (आपकी सदस्यता में शामिल)",
+  "Or subscribe": "या सदस्यता लें"
 }

@@ -1,0 +1,23 @@
+package: lms_subscriptions
+version: 0.1.0
+label: Course Subscriptions
+description: "Courses included in a subscription: a learner who holds the access, or was given a seat of a customer who holds it, enrols without buying."
+depends: [lms, finance]
+field_prefix: lsub_
+# Finance's operation it calls through the platform's gate (src/subscriptions.rs), at the version it was built for.
+uses:
+  - {capability: finance.subscription_access.holds, version: "^0.3"}
+modules:
+  - {name: learn, items: [LmsSeat]}
+overlays:
+  - entity: LmsCourse
+    ops:
+      - {op: add_field, column: true, field: {name: lsub_access, type: link, to: SubscriptionAccess, label: Included In, description: "Learners holding it, or a seat of it, enrol without buying"}}
+  - entity: LmsSettings
+    ops:
+      - {op: add_field, column: true, field: {name: lsub_subscribe_url, type: data, max_length: 500, label: Where to Subscribe, description: "Shown to a learner who is not included"}}
+roles:
+  - name: LMS Manager
+    permissions: [{entity: LmsSeat, read: true, write: true, create: true, delete: true, export: true}]
+personal_data:
+  - {entity: LmsSeat, match: learner, erase: [learner]}

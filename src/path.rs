@@ -108,7 +108,7 @@ pub async fn advance(k: &Kernel, ctx: &Ctx, tx: &mut Tx, progress: &Doc) -> Resu
                 // none in must pass their own rules.
                 if *state == State::None {
                     let doc = load(k, ctx, tx, "LmsCourse", *course).await?;
-                    if let Some(why) = enrollment::self_enrol_blocker(ctx, tx, &doc, &learner).await? {
+                    if let Some(why) = enrollment::self_enrol_blocker(k, ctx, tx, &doc, &learner).await? {
                         skipped.push(item(json!({"reason": enrollment::reason(&why)})));
                         continue;
                     }
@@ -218,7 +218,7 @@ pub async fn page(k: &Kernel, ctx: &Ctx, tx: &mut Tx, path_id: Uuid) -> Result<V
                 Some(f) => ("Locked", Some(format!("complete {} first", list[f].1))),
                 None => {
                     let doc = load(k, ctx, tx, "LmsCourse", *course).await?;
-                    match enrollment::self_enrol_blocker(ctx, tx, &doc, &me).await? {
+                    match enrollment::self_enrol_blocker(k, ctx, tx, &doc, &me).await? {
                         Some(why) => ("Locked", Some(enrollment::reason(&why))),
                         None => ("Open", None),
                     }

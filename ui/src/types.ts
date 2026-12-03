@@ -147,6 +147,10 @@ export interface CoursePage extends Omit<Card, "my_enrollment" | "lessons"> {
   upcoming_sessions?: Session[];
   /** A paid course, signed in. */
   sale?: Sale | null;
+  /** A paid course a subscription includes for the signed-in learner (Course Subscriptions): enrolled without buying. */
+  included?: boolean;
+  /** Where a learner who is not included subscribes, when the workspace says. */
+  subscribe_url?: string | null;
   /** The public page: how a visitor signs up for the course, when the workspace takes it (src/signup.rs `offer`). */
   signup?: { role: string; passes: Record<string, unknown> } | null;
 }

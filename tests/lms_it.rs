@@ -5439,3 +5439,266 @@ async fn unpublished_evaluation() {
     assert_eq!(t.get("LmsEnrollment", e).await["status"], json!("Completed"), "the completion stands");
     assert_eq!(invited(&t, form, &format!("course-evaluation:{e}:1")).await, 0, "no invitation");
 }
+
+// ───────────────────────────── S3-10: subscriptions and team seats ─────────────────────────────
+
+/// What the Finance double answers: (a customer's id, or a person's address for "their own customers", holds, seats).
+static HOLDERS: Mutex<Vec<(String, bool, String)>> = Mutex::new(Vec::new());
+/// While set, the Finance double answers `Unavailable`.
+static FINANCE_DOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn holder(who: &str, holds: bool, seats: &str) {
+    let mut h = HOLDERS.lock().unwrap_or_else(|e| e.into_inner());
+    h.retain(|x| x.0 != who);
+    h.push((who.to_string(), holds, seats.to_string()));
+}
+
+/// Finance's access check as interface S states it (S3-2 is not on ERP's main): package `finance` 0.3.0 with
+/// `SubscriptionAccess` and its query `holds`, answered by [`FinanceDouble`] from [`HOLDERS`].
+fn finance_double() -> ferrum_meta::Package {
+    let mut files = BTreeMap::new();
+    files.insert(
+        "package.yaml".to_string(),
+        "package: finance\nversion: 0.3.0\nlabel: Finance (test double)\ndepends: [selling]\nroles:\n\
+         \x20 - name: Learner\n    permissions: [{entity: SubscriptionAccess, read: true}]\n\
+         \x20 - name: LMS Manager\n    permissions: [{entity: SubscriptionAccess, read: true}]\n"
+            .to_string(),
+    );
+    files.insert(
+        "entities/access.yaml".to_string(),
+        "- name: SubscriptionAccess\n  label: Subscription Access\n  kind: master\n  title_field: access_name\n\
+         \x20 agent: {money: false, decides: false, sends: false}\n  fields:\n\
+         \x20   - {name: access_name, type: data, required: true, unique: true}\n  actions:\n\
+         \x20   - name: holds\n      label: Holds\n      permission: read\n      read_only: true\n      hidden: true\n\
+         \x20     params: [{name: customer, type: link, to: Customer, label: Customer}]\n\
+         \x20     contract: {effect: query, returns: {type: object, properties: {holds: {type: boolean}, seats: {type: string}, subscriptions: {type: array}}}, completion: \"Whether the customer holds the access now\"}\n"
+            .to_string(),
+    );
+    ferrum_meta::catalog::load_package_files(&files).expect("finance double")
+}
+
+struct FinanceDouble;
+
+#[async_trait::async_trait]
+impl ferrum_kernel::DocHook for FinanceDouble {
+    async fn action(&self, hc: &mut ferrum_kernel::HookCtx<'_>, name: &str, _doc: &Doc, params: &Value) -> ferrum_kernel::Result<Option<Value>> {
+        if name != "holds" {
+            return Ok(None);
+        }
+        if FINANCE_DOWN.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(Error::Unavailable("Finance is not answering".into()));
+        }
+        let held = HOLDERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let answer = match params.get("customer").and_then(Value::as_str) {
+            Some(customer) => held.iter().find(|h| h.0 == customer).map(|h| (h.1, h.2.clone())),
+            // The person asking's own customers; the engine is everyone's.
+            None if hc.ctx.is_system => held.iter().find(|h| h.1).map(|h| (true, h.2.clone())),
+            None => held.iter().find(|h| h.0 == hc.ctx.email.to_lowercase()).map(|h| (h.1, h.2.clone())),
+        };
+        let (holds, seats) = answer.unwrap_or((false, "0".into()));
+        Ok(Some(json!({"holds": holds, "seats": seats, "subscriptions": []})))
+    }
+}
+
+/// Learn selling courses (ERP, Commerce, Paid Courses) with Course Subscriptions and the Finance double.
+async fn boot_subscriptions(slug: &str) -> T {
+    HOLDERS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    FINANCE_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut extra = ferrum_app_erp::packages().expect("ERP's packages");
+    extra.extend(
+        ferrum_app_commerce::packages()
+            .expect("Commerce's packages")
+            .into_iter()
+            .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
+    );
+    extra.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| ["lms_payments", "lms_subscriptions"].contains(&p.name())));
+    extra.push(finance_double());
+    boot(slug, extra, &["commerce", "lms_payments", "finance", "lms_subscriptions"], |h| {
+        h.app("erp", &[], ferrum_app_erp::register);
+        h.own("erp", &ferrum_app_erp::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
+        h.app("commerce", &[], ferrum_app_commerce::register);
+        h.own("commerce", &ferrum_app_commerce::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
+        h.app("finance", &[], |h| {
+            h.register("SubscriptionAccess", Arc::new(FinanceDouble));
+        });
+        h.own("finance", &["finance".to_string()]);
+    })
+    .await
+}
+
+/// A published course of one lesson priced 100.00, included in `access` when given.
+async fn priced_course(t: &T, teacher: &Ctx, title: &str, access: Option<Uuid>) -> Uuid {
+    let services = t.list(&t.admin, "ItemGroup", json!({"group_name": "Services"})).await.unwrap().remove(0);
+    let nos = t.list(&t.admin, "Uom", json!({"uom_name": "Nos"})).await.unwrap().remove(0);
+    let code = format!("COURSE-{}", Uuid::now_v7().simple());
+    let item = uid(&t
+        .insert(&t.admin, "Item", json!({"item_code": code, "item_name": title, "item_group": services["id"], "stock_uom": nos["id"], "is_stock_item": false}))
+        .await);
+    let mut c =
+        json!({"title": title, "visibility": "Public", "lpay_price": "100", "lpay_item": item.to_string(), "instructors": [{"instructor": teacher.email}]});
+    if let Some(a) = access {
+        c["lsub_access"] = json!(a.to_string());
+    }
+    let course = uid(&t.insert(teacher, "LmsCourse", c).await);
+    t.chapter(teacher, course, "Main", &[json!({"title": "Only"})]).await;
+    t.update(teacher, "LmsCourse", course, json!({"status": "Published"})).await;
+    course
+}
+
+/// A workspace selling courses with one subscription access: (t, teacher, manager, access, customer Acme).
+async fn subscribed(slug: &str) -> (T, Ctx, Ctx, Uuid, Uuid) {
+    let t = boot_subscriptions(slug).await;
+    let teacher = t.user(&format!("teacher@{slug}.test"), "Tara Teacher", "Instructor").await;
+    let manager = t.user(&format!("manager@{slug}.test"), "Mona Manager", "LMS Manager").await;
+    let access = uid(&t.insert(&t.admin, "SubscriptionAccess", json!({"access_name": "All courses"})).await);
+    let acme = uid(&t.insert(&t.admin, "Customer", json!({"customer_name": "Acme Teams"})).await);
+    (t, teacher, manager, access, acme)
+}
+
+fn seat(access: Uuid, customer: Uuid, learner: &str) -> Value {
+    json!({"access": access.to_string(), "customer": customer.to_string(), "learner": learner})
+}
+
+#[test]
+fn a_learner_holding_the_access_enrols_without_buying() {
+    run(holding_enrols());
+}
+
+async fn holding_enrols() {
+    let (t, teacher, _, access, _) = subscribed("subs-own").await;
+    let ann = t.user("ann@subs-own.test", "Ann Lee", "Learner").await;
+    let ben = t.user("ben@subs-own.test", "Ben Ray", "Learner").await;
+    holder("ann@subs-own.test", true, "1");
+    let course = priced_course(&t, &teacher, "Included Rust", Some(access)).await;
+    let page = t.page(Some(&ann), "courses/included-rust").await["course"].clone();
+    assert_eq!((page["included"].clone(), page["can_enroll"].clone()), (json!(true), json!(true)), "{page}");
+    t.try_insert(&ann, "LmsEnrollment", json!({"course": course.to_string()})).await.expect("Ann's customer holds the access: she enrols without buying");
+    assert_eq!(t.count("select count(*) from e_lms_course_purchase where tenant_id = $1 and course = $2 and $3 = $3", course, "").await, 0, "no purchase");
+    let refused = t.try_insert(&ben, "LmsEnrollment", json!({"course": course.to_string()})).await;
+    assert!(field_error(refused, "course").contains("this course is paid"), "Ben holds nothing");
+}
+
+#[test]
+fn a_seat_holder_enrols() {
+    run(seat_enrols());
+}
+
+async fn seat_enrols() {
+    let (t, teacher, manager, access, acme) = subscribed("subs-seat").await;
+    let cara = t.user("cara@subs-seat.test", "Cara Diaz", "Learner").await;
+    holder(&acme.to_string(), true, "2");
+    let course = priced_course(&t, &teacher, "Team Rust", Some(access)).await;
+    let made = t.insert(&manager, "LmsSeat", seat(access, acme, "Cara@Subs-Seat.test")).await;
+    assert_eq!((made["learner"].clone(), made["assigned_by"].clone()), (json!("cara@subs-seat.test"), json!(manager.email)));
+    t.try_insert(&cara, "LmsEnrollment", json!({"course": course.to_string()})).await.expect("a seat of a customer who holds the access");
+}
+
+#[test]
+fn seats_never_exceed_the_quantity() {
+    run(seat_count());
+}
+
+async fn seat_count() {
+    let (t, _, manager, access, acme) = subscribed("subs-count").await;
+    for n in ["dan", "eve", "fay", "gus", "hal"] {
+        t.user(&format!("{n}@subs-count.test"), n, "Learner").await;
+    }
+    holder(&acme.to_string(), true, "2");
+    let mail = |n: &str| format!("{n}@subs-count.test");
+    t.insert(&manager, "LmsSeat", seat(access, acme, &mail("dan"))).await;
+    let eve = uid(&t.insert(&manager, "LmsSeat", seat(access, acme, &mail("eve"))).await);
+    let third = t.try_insert(&manager, "LmsSeat", seat(access, acme, &mail("fay"))).await;
+    assert!(field_error(third, "learner").contains("every seat of this subscription is taken (2 of 2)"));
+    const SEATS: &str = "select count(*) from e_lms_seat where tenant_id = $1 and access = $2 and $3 = $3";
+    // Two saves at once for the last seat: one takes it.
+    t.k.delete(&manager, "LmsSeat", eve, None).await.expect("a seat freed");
+    let take = |n: &'static str| {
+        let (k, manager, v) = (t.k.clone(), manager.clone(), seat(access, acme, &format!("{n}@subs-count.test")));
+        async move { k.insert(&manager, "LmsSeat", obj(v)).await }
+    };
+    let (x, y) = tokio::join!(tokio::spawn(take("fay")), tokio::spawn(take("gus")));
+    assert_eq!([x.unwrap().is_ok(), y.unwrap().is_ok()].iter().filter(|o| **o).count(), 1, "one takes the last seat");
+    assert_eq!(t.count(SEATS, access, "").await, 2);
+    // The same, made certain: the test holds the seats' lock, a save waits for it, another takes the seat meanwhile.
+    let last: Vec<Doc> = t.list(&t.admin, "LmsSeat", json!({"access": access.to_string()})).await.unwrap();
+    let freed = last.iter().find(|s| s["learner"] != json!(mail("dan"))).map(uid).unwrap();
+    t.k.delete(&manager, "LmsSeat", freed, None).await.expect("a seat freed again");
+    let mut held = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    advisory(&mut held, &format!("lms-seat:{}:{access}:{acme}", t.tenant)).await;
+    let waiting = tokio::spawn(take("hal"));
+    assert!(blocked(&t).await, "the save waits for the customer's seats");
+    t.k.insert_tx(&manager, &mut held, "LmsSeat", obj(seat(access, acme, &mail("eve")))).await.expect("Eve takes the seat meanwhile");
+    held.commit().await.unwrap();
+    assert!(field_error(waiting.await.unwrap(), "learner").contains("taken (2 of 2)"), "the waiting save sees the seat taken");
+    assert_eq!(t.count(SEATS, access, "").await, 2, "never more seats than the subscription holds");
+}
+
+#[test]
+fn one_learner_is_not_seated_twice() {
+    run(seated_twice());
+}
+
+async fn seated_twice() {
+    let (t, _, manager, access, acme) = subscribed("subs-twice").await;
+    t.user("cara@subs-twice.test", "Cara Diaz", "Learner").await;
+    holder(&acme.to_string(), true, "5");
+    t.insert(&manager, "LmsSeat", seat(access, acme, "cara@subs-twice.test")).await;
+    let again = t.try_insert(&manager, "LmsSeat", seat(access, acme, "CARA@subs-twice.test")).await;
+    assert!(field_error(again, "learner").contains("has a seat of this subscription already"));
+    holder(&acme.to_string(), false, "5");
+    let lapsed = t.try_insert(&manager, "LmsSeat", seat(access, acme, "dan@subs-twice.test")).await;
+    assert!(field_error(lapsed, "customer").contains("does not hold this subscription now"));
+}
+
+#[test]
+fn a_lapsed_subscription_stops_new_enrolments() {
+    run(lapsed_subscription());
+}
+
+async fn lapsed_subscription() {
+    let (t, teacher, _, access, _) = subscribed("subs-lapse").await;
+    let ann = t.user("ann@subs-lapse.test", "Ann Lee", "Learner").await;
+    holder("ann@subs-lapse.test", true, "1");
+    let first = priced_course(&t, &teacher, "First Rust", Some(access)).await;
+    let enrolled = t.insert(&ann, "LmsEnrollment", json!({"course": first.to_string()})).await;
+    holder("ann@subs-lapse.test", false, "0");
+    let second = priced_course(&t, &teacher, "Second Rust", Some(access)).await;
+    let refused = t.try_insert(&ann, "LmsEnrollment", json!({"course": second.to_string()})).await;
+    assert!(field_error(refused, "course").contains("this course is paid"), "a lapsed subscription stops new enrolments");
+    assert_eq!(t.get("LmsEnrollment", uid(&enrolled)).await["status"], json!("Active"), "the earlier enrolment stays");
+}
+
+#[test]
+fn finance_unavailable_means_not_included() {
+    run(finance_down());
+}
+
+async fn finance_down() {
+    let (t, teacher, _, access, _) = subscribed("subs-down").await;
+    let ann = t.user("ann@subs-down.test", "Ann Lee", "Learner").await;
+    holder("ann@subs-down.test", true, "1");
+    let course = priced_course(&t, &teacher, "Down Rust", Some(access)).await;
+    FINANCE_DOWN.store(true, std::sync::atomic::Ordering::SeqCst);
+    let refused = t.try_insert(&ann, "LmsEnrollment", json!({"course": course.to_string()})).await;
+    FINANCE_DOWN.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(field_error(refused, "course").contains("this course is paid"), "not included, and not an error of the server");
+}
+
+#[test]
+fn seat_emails_are_erased() {
+    run(seat_erasure());
+}
+
+async fn seat_erasure() {
+    let (t, _, manager, access, acme) = subscribed("subs-erase").await;
+    t.user("cara@subs-erase.test", "Cara Diaz", "Learner").await;
+    holder(&acme.to_string(), true, "2");
+    let made = uid(&t.insert(&manager, "LmsSeat", seat(access, acme, "cara@subs-erase.test")).await);
+    t.k.erase_personal_data(&t.admin, "cara@subs-erase.test", "her request").await.expect("erasure");
+    assert_eq!(
+        t.count("select count(*) from e_lms_seat x where x.tenant_id = $1 and x.id = $2 and x::text ilike '%' || $3 || '%'", made, "cara@subs-erase.test")
+            .await,
+        0,
+        "the seat keeps no address"
+    );
+}
