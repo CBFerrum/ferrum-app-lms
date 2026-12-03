@@ -490,12 +490,15 @@ between them with the strengths of a sales ledger and a platform behind it.
 | Sell courses with payment and refunds | ✅ | 🟡 | ❌ | ✅ | ✅ | 🟡 |
 | Sales posted in the same ledger as the business accounts | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Promotion codes and course bundles | ✅ | 🟡 | ❌ | ✅ | ✅ | 🟡 |
-| Subscriptions, instalments, team seats | ❌ | ❌ | ❌ | ✅ | ✅ | 🟡 |
+| Subscriptions and team seats | ✅ | ❌ | ❌ | ✅ | ✅ | 🟡 |
+| Instalments | ❌ | ❌ | ❌ | ✅ | ✅ | 🟡 |
 | Public course catalog with free previews | ✅ | ✅ | 🟡 | ✅ | ✅ | 🟡 |
 | Branded academies for each customer or partner | ❌ | 🟡 | ✅ | ✅ | ✅ | ✅ |
 | Discussions with follow, report and moderation | 🟡 | ✅ | ✅ | ✅ | ✅ | 🟡 |
 | Announcements to everyone in a course | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Reports on completion, scores, progress and overdue work | ✅ | ✅ | 🟡 | ✅ | ✅ | ✅ |
+| Course evaluations after completion | ✅ | ✅ | 🟡 | ✅ | ✅ | ✅ |
+| Documented API for your own site or app | 🟡 | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Time on task and engagement analytics, scheduled reports | ❌ | 🟡 | 🟡 | ✅ | ✅ | ✅ |
 | Native mobile app with offline lessons | ❌ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | AI help to draft courses and tutor learners | ❌ | 🟡 | 🟡 | ✅ | ✅ | ✅ |
@@ -535,6 +538,7 @@ feature, or a feature the vendor reaches through an integration. Moodle's and Ca
 
 ### ✅ Recently shipped
 
+- [x] **0.15.0** Agent classes on every operation; a sign-up form on the public course page behind the platform's guard; the Learning dashboard; course evaluations (Forms); three operations anyone may call; subscriptions and team seats (Finance); courses paid through Payments.
 - [x] **0.14.0** Learning paths in order, classroom venues and cohort waitlists, peer review and group assignments, and completed courses recorded in HR through its own operation.
 - [x] **0.13.0** Public pages for signed-in customers, grading on screen with file answers and rubrics, course announcements, and the gradebook, discussions and video player on screen.
 - [x] **0.12.0** Upkeep is one workspace's: needs Ferrum 0.4.0.

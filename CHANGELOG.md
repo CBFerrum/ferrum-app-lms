@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.15.0
+
+New entity LmsSeat; new packages `lms_forms` 0.1.0 (connector app Course Evaluations) and `lms_subscriptions` 0.1.0 (connector app Course Subscriptions); package lms 0.9.0, `lms_payments` 0.4.0 (Paid Courses 0.4.0). Interface rebuilt. Needs Ferrum with AG-4 (agent classes), S8 (Studio items in packages), the public guard (`/api/auth/guard`) and the API declarations; Payments 0.3 for Paid Courses, Forms 0.10 for Course Evaluations, an ERP with Finance 0.3 for Course Subscriptions.
+
+- **lms-agent.** Every entity, action and table of Learn says what an agent's call of it is: grades, certificates, rules, settings and purchases are a person's decisions; removing a post, revoking a certificate and withdrawing are destructive; Learn's SQL tables are plain.
+- **lms-locks.** The five once-only rules of 0.14.0 (the venue's advisory lock, the groups' lock, promotion under the cohort's row lock, one progress per path and learner, HR's training key) are tested so that taking the lock out is seen.
+- **lms-signup-guard.** A visitor signs up for a course on its public page: name and email, a sign-in code by mail; the platform's guard counts and challenges every sign-up, and the page solves its challenge before it posts.
+- **S8-A-LMS.** A *Learning* dashboard arrives with Studio: active enrolments, enrolments and completions this month, overdue enrolments, certificates, enrolments by course, completions by month and by state; each figure read with the viewer's own rights.
+- **S11-C8.** A learner who completes a course is asked once to evaluate it by a Forms survey; the course keeps how many answered and the average score.
+- **LMS-API-1.** Published public courses listed and read, a course's outline, a free-preview lesson and a certificate's check, as declared operations anyone may call.
+- **S3-10.** Courses included in a subscription: a learner whose customer holds the access, or who has a seat of it, enrols without buying; seats never exceed what the subscription holds.
+- **M4.** Courses are paid through Payments (create, refund through its operations; its events followed by reading the payment). **Upgrade:** purchases still awaiting an old Commerce payment request are cancelled once (with their invoice while unpaid), and an administrator names the course payment account in Learn Settings before courses can be bought again.
+
 ## 0.14.0
 
 New entities LmsPathProgress, LmsVenue, LmsWaitlistEntry, LmsPeerReview, LmsAssignmentGroup; new package `lms_hr` (connector app Learn and People 0.1.0); package lms 0.8.0. Interface rebuilt. Needs Ferrum with `hr.company.find_employee` and `hr.employee.record_training` for the connector (HR 0.25).
