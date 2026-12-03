@@ -45,4 +45,7 @@ purchase waits for. Upgrading from 0.3: purchases awaiting an old Commerce payme
 - Withdrawing within the refund period credits the invoice in full (a submitted credit note) and asks Payments for the payment back
   (`payment_refund`). The purchase becomes `Refund Requested`, and a person approves the refund in Payments. After the period, the
   purchase stays `Paid` and Enrol Again needs no new purchase.
+- The money coming back by another way also ends the access, once: a credit note against the course's invoice, or a refund of all of
+  the payment made in Payments (`payments.refund_succeeded`, then the payment read). The purchase becomes `Refund Requested` and the
+  enrolment is withdrawn, progress kept.
 - Learners read their own purchases. Instructors read all of them, and LMS managers read and export them.

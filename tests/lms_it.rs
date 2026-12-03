@@ -5643,3 +5643,246 @@ async fn two_presses() {
     );
     assert_eq!(shop.intents(purchase).await, 1, "one payment");
 }
+
+// ───────────────────────────── M4: the guarantees the Commerce scenario held, on Payments ─────────────────────────────
+
+/// Purchases, invoices, payments and receipts of operations in the workspace.
+async fn counts(t: &T) -> Vec<i64> {
+    let mut tx = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    let mut out = vec![];
+    for table in ["e_lms_course_purchase", "e_sales_invoice", "e_payment_intent", "logic_effect"] {
+        let sql = format!("select count(*) from {table}");
+        out.push(sqlx::query_scalar::<_, i64>(sqlx::AssertSqlSafe(sql)).fetch_one(&mut *tx).await.unwrap());
+    }
+    out
+}
+
+#[test]
+fn a_learner_pays_as_their_own_customer() {
+    run(own_customer());
+}
+
+/// A web shop's guest under the learner's address is not their customer (anyone may type anyone's address at a guest
+/// checkout): the invoice and the payment are their own customer's; two purchases at once make that customer once.
+async fn own_customer() {
+    let shop = shop("guests").await;
+    let t = &shop.t;
+    let asha = t.user("asha@guests.test", "Asha Rao", "Learner").await;
+    let guest = json!({"customer_name": "Asha at the shop", "customer_type": "Individual", "email": "asha@guests.test", "commerce_guest": true});
+    let guest = uid(&t.insert(&ferrum_domain::util::sys(&t.admin), "Customer", guest).await);
+    let (course, _) = priced(t, &shop.teacher, "Rust Own", "100", None).await;
+    let purchase = vid(&t.act(&asha, "LmsCourse", course, "buy", json!({})).await["purchase"]["id"]);
+    let inv = t.get("SalesInvoice", vid(&t.get("LmsCoursePurchase", purchase).await["sales_invoice"])).await;
+    assert_ne!(vid(&inv["customer"]), guest, "a customer of her own, not the web shop's guest");
+    assert_eq!(shop.payment_of(purchase).await["customer"], inv["customer"], "Payments asks the invoice's customer: hers");
+
+    // Two purchases for one address at once (two tabs, two courses): the second waits for the first, then finds its customer.
+    let (first_course, _) = priced(t, &shop.teacher, "Rust One", "100", None).await;
+    let (second_course, _) = priced(t, &shop.teacher, "Rust Two", "100", None).await;
+    let dana = t.user("dana@guests.test", "Dana Shah", "Learner").await;
+    let mut first = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    t.k.run_action_tx(&dana, &mut first, "LmsCourse", first_course, "buy", &json!({})).await.expect("bought");
+    let pid: i32 = sqlx::query_scalar("select pg_backend_pid()").fetch_one(&mut *first).await.unwrap();
+    let second = {
+        let (k, dana) = (t.k.clone(), dana.clone());
+        tokio::spawn(async move { k.run_action(&dana, "LmsCourse", second_course, "buy", json!({})).await })
+    };
+    let mut waited = false;
+    for _ in 0..2400 {
+        let waits: bool = sqlx::query_scalar("select exists (select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid)))")
+            .bind(pid)
+            .fetch_one(&t.k.db.pool)
+            .await
+            .unwrap();
+        if waits || second.is_finished() {
+            waited = waits;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    first.commit().await.unwrap();
+    second.await.unwrap().expect("bought as well");
+    assert_eq!(t.list(&t.admin, "Customer", json!({"email": "dana@guests.test"})).await.unwrap().len(), 1, "two purchases at once, one customer");
+    assert!(waited, "the second purchase waited for the first one");
+}
+
+#[test]
+fn promotion_codes_price_a_course_paid_through_payments() {
+    run(promotions());
+}
+
+/// ERP's promotions for the Learn channel price the invoice, and Payments asks what is owed on it; a code that cannot be
+/// used refuses the purchase and leaves nothing of it; the promotion is counted once, on payment.
+async fn promotions() {
+    let shop = shop("promos").await;
+    let t = &shop.t;
+    let chen = t.user("chen@promos.test", "Chen Wei", "Learner").await;
+    let (course, _) = priced(t, &shop.teacher, "Rust Codes", "100", None).await;
+    let promo = |title: &str, percent: &str, channel: &str| {
+        json!({"company": shop.company.to_string(), "priority": 1, "title": title, "gives": "Percent Off the Document", "percent": percent,
+               "requires_code": true, "channels": channel})
+    };
+    let twenty = uid(&t.insert(&t.admin, "Promotion", promo("Learn 20", "20", "Learn")).await);
+    t.insert(&t.admin, "PromotionCode", json!({"code": "LEARN20", "promotion": twenty.to_string()})).await;
+    let half = uid(&t.insert(&t.admin, "Promotion", promo("Shop 50", "50", "Web Shop")).await);
+    t.insert(&t.admin, "PromotionCode", json!({"code": "SHOP50", "promotion": half.to_string()})).await;
+
+    let before = counts(t).await;
+    assert!(field_error(t.try_act(&chen, "LmsCourse", course, "buy", json!({"codes": "NOPE1"})).await, "promotion_codes").contains("cannot be used"));
+    assert_eq!(counts(t).await, before, "a refused code leaves nothing");
+
+    let bought = t.act(&chen, "LmsCourse", course, "buy", json!({"codes": "learn20, shop50"})).await;
+    assert_eq!(dec(&bought["purchase"]["amount"]), n("80"), "20% off on Learn; the shop's code gives nothing here");
+    let purchase = vid(&bought["purchase"]["id"]);
+    let inv = t.get("SalesInvoice", vid(&t.get("LmsCoursePurchase", purchase).await["sales_invoice"])).await;
+    assert_eq!((inv["channel"].clone(), dec(&inv["grand_total"])), (json!("Learn"), n("80")));
+    assert_eq!(dec(&shop.payment_of(purchase).await["amount"]), n("80"), "Payments asks what is owed after the code");
+    shop.pay(purchase, "80").await;
+    assert_eq!(shop.enrolments(course, "chen@promos.test").await, 1);
+    assert_eq!(dec(&t.get("Promotion", twenty).await["used_count"]), n("1"), "counted once");
+}
+
+#[test]
+fn money_back_outside_learn_ends_access_once() {
+    run(money_back());
+}
+
+/// The money coming back by a way other than withdrawing ends the access: a credit note against the course's invoice
+/// (the store's own refund), or a refund of all of the payment made by people in Payments: only once it is given back,
+/// once, and without Learn asking a refund of its own.
+async fn money_back() {
+    let shop = shop("moneyback").await;
+    let t = &shop.t;
+    let chen = t.user("chen@moneyback.test", "Chen Wei", "Learner").await;
+    let dev = t.user("dev@moneyback.test", "Dev Rao", "Learner").await;
+    let (course, _) = priced(t, &shop.teacher, "Rust Back", "100", None).await;
+    let learn_refunds = || async { receipts_of(t).await.into_iter().filter(|r| r.1 == "payments.payment_intent.refund").count() };
+
+    // A credit note against the invoice.
+    let purchase = vid(&t.act(&chen, "LmsCourse", course, "buy", json!({})).await["purchase"]["id"]);
+    shop.pay(purchase, "100").await;
+    let p = t.get("LmsCoursePurchase", purchase).await;
+    let (invoice, enrolment) = (vid(&p["sales_invoice"]), vid(&p["enrollment"]));
+    let note = vid(&t.act(&t.admin, "SalesInvoice", invoice, "make_credit_note", json!({})).await["id"]);
+    t.k.submit(&t.admin, "SalesInvoice", note, None).await.expect("credit note");
+    assert_eq!(t.get("LmsEnrollment", enrolment).await["status"], json!("Withdrawn"), "the access ends");
+    let p = t.get("LmsCoursePurchase", purchase).await;
+    assert_eq!((p["status"].clone(), p["credit_note"].clone()), (json!("Refund Requested"), json!(note.to_string())));
+    assert!(field_error(t.try_act(&chen, "LmsEnrollment", enrolment, "reactivate", json!({})).await, "course").contains("buy it"), "and stays ended");
+    assert_eq!(learn_refunds().await, 0, "the store's refund is its own: Learn asks none");
+
+    // A refund of all of it made in Payments: asked, the access stays; given back, it ends.
+    let purchase = vid(&t.act(&dev, "LmsCourse", course, "buy", json!({})).await["purchase"]["id"]);
+    shop.pay(purchase, "100").await;
+    let p = t.get("LmsCoursePurchase", purchase).await;
+    let (pi, enrolment) = (vid(&p["payment"]), vid(&p["enrollment"]));
+    let rf = vid(&t.act(&shop.cashier, "PaymentIntent", pi, "refund", json!({"reason": "Other", "note": "Goodwill"})).await["refund"]);
+    drain(&t.k).await;
+    assert_eq!(t.get("LmsEnrollment", enrolment).await["status"], json!("Active"), "asked is not given back");
+    let second = t.user("second@moneyback.test", "Sam Second", "Payments Manager").await;
+    let second = at_screen(t, &second).await;
+    t.k.submit(&second, "PaymentRefund", rf, None).await.expect("approved");
+    t.act(&second, "PaymentRefund", rf, "mark_paid_out", json!({"reference": "TRF-BACK"})).await;
+    drain(&t.k).await;
+    assert_eq!(t.get("LmsEnrollment", enrolment).await["status"], json!("Withdrawn"), "all of it given back: the access ends");
+    assert_eq!(t.get("LmsCoursePurchase", purchase).await["status"], json!("Refund Requested"));
+    // Heard again: nothing more.
+    shop.hint(purchase, "payments.refund_succeeded").await;
+    shop.hint(purchase, "payments.intent_captured").await;
+    assert_eq!(t.get("LmsEnrollment", enrolment).await["status"], json!("Withdrawn"));
+    assert_eq!(learn_refunds().await, 0, "Learn asks no refund of its own for money already given back");
+    assert_eq!(t.count("select count(*) from e_payment_refund where tenant_id = $1 and intent = $2 and $3 = $3", pi, "").await, 1, "one refund");
+    assert!(field_error(t.try_act(&dev, "LmsEnrollment", enrolment, "reactivate", json!({})).await, "course").contains("buy it"));
+}
+
+#[test]
+fn a_paid_courses_sign_up_waits_for_its_payment() {
+    run(paid_sign_up());
+}
+
+/// Someone with no account signs up on a paid course's public page: a purchase awaiting its payment (the way to pay on
+/// the page), no enrolment; the payment enrols them.
+async fn paid_sign_up() {
+    use ferrum_kernel::auth::SignIn;
+    use ferrum_kernel::portal_signup::{PortalSignup, SignupRequest};
+    let shop = shop("paidsignup").await;
+    let t = &shop.t;
+    priced(t, &shop.teacher, "Rust Outside", "100", None).await;
+    t.k.set_portal_signup(&t.admin, "Online Learner", Some(&PortalSignup { domains: vec![], passes: vec!["course".into()] })).await.unwrap();
+    let req = SignupRequest {
+        tenant: "paidsignup".into(),
+        role: "Online Learner".into(),
+        name: "Dev Outside".into(),
+        email: "dev@outside.test".into(),
+        passes: json!({"course": "rust-outside"}).as_object().cloned().unwrap(),
+    };
+    t.k.request_portal_signup(&req, "10.2.2.2").await.expect("asked");
+    let code = mailed_code(t, "dev@outside.test").await;
+    let SignIn::Session(s) = t.k.sign_in_with_code("paidsignup", "dev@outside.test", &code).await.expect("confirmed") else { panic!("a session") };
+    drain(&t.k).await;
+    let dev = t.k.load_ctx(t.tenant, s.user, None, "it".into()).await.unwrap();
+    let theirs = t.list(&dev, "LmsCoursePurchase", json!({})).await.expect("their purchases");
+    assert_eq!((theirs.len(), theirs[0]["status"].clone(), dec(&theirs[0]["amount"])), (1, json!("Awaiting Payment"), n("100")), "ordered, not enrolled");
+    assert!(t.list(&dev, "LmsEnrollment", json!({})).await.unwrap().is_empty());
+    let purchase = uid(&theirs[0]);
+    let page = t.page(Some(&dev), "courses/rust-outside").await["course"].clone();
+    assert_eq!(page["sale"]["purchase"]["payment_url"], shop.payment_of(purchase).await["pay_url"], "the way to pay is on the page");
+    shop.pay(purchase, "100").await;
+    let enrolled = t.list(&dev, "LmsEnrollment", json!({})).await.unwrap();
+    assert_eq!((enrolled.len(), enrolled[0]["status"].clone()), (1, json!("Active")), "enrolled on payment");
+}
+
+#[test]
+fn a_refusal_by_payments_leaves_nothing() {
+    run(refused_purchase());
+}
+
+/// Payments refuses the payment (here: the payment account named is another company's than the invoice): the purchase
+/// goes with its invoice and nothing of it is left, not even a receipt.
+async fn refused_purchase() {
+    let shop = shop("refusal").await;
+    let t = &shop.t;
+    let eli = t.user("eli@refusal.test", "Eli Park", "Learner").await;
+    let (course, _) = priced(t, &shop.teacher, "Rust Refused", "100", None).await;
+    let a = at_screen(t, &t.admin).await;
+    let inr = t.list(&a, "Currency", json!({"code": "INR"})).await.unwrap().remove(0);
+    let other = uid(&t.insert(&a, "Company", json!({"company_name": "Other Co", "abbr": "OC", "default_currency": inr["id"]})).await);
+    let bank = t.list(&a, "Account", json!({"account_name": "Primary Bank", "company": other.to_string()})).await.unwrap().remove(0);
+    let elsewhere = uid(&t
+        .insert(
+            &a,
+            "PaymentAccount",
+            json!({"account_name": "Other transfer", "company": other.to_string(), "currency": inr["id"], "capture": "Automatic",
+                   "clearing_account": bank["id"], "instructions": "Pay to account 67890"}),
+        )
+        .await);
+    run_jobs(&t.k).await;
+    let settings = t.list(&shop.manager, "LmsSettings", json!({})).await.unwrap().remove(0);
+    t.update(&shop.manager, "LmsSettings", uid(&settings), json!({"lpay_payment_account": elsewhere.to_string()})).await;
+
+    let before = counts(t).await;
+    let refused = t.try_act(&eli, "LmsCourse", course, "buy", json!({})).await;
+    assert!(err(refused).to_string().contains("another company's"), "Payments' refusal, in its words");
+    assert_eq!(counts(t).await, before, "no purchase, no invoice, no payment, no receipt");
+    assert!(t.list(&eli, "LmsEnrollment", json!({})).await.unwrap().is_empty(), "and no access");
+}
+
+#[test]
+fn turning_paid_courses_off_makes_courses_free() {
+    run(paid_courses_off());
+}
+
+/// Paid Courses disabled: nothing is bought, a priced course is enrolled in like a free one, and nothing reaches
+/// Commerce or Payments.
+async fn paid_courses_off() {
+    let shop = shop("paidoff").await;
+    let t = &shop.t;
+    let (course, _) = priced(t, &shop.teacher, "Rust Off", "100", None).await;
+    let fay = t.user("fay@paidoff.test", "Fay Lim", "Learner").await;
+    t.k.disable_packages(&t.admin, &["lms_payments".to_string()]).await.expect("disabled");
+    let fay = t.k.load_ctx(t.tenant, fay.user, None, "it".into()).await.unwrap();
+    let before = counts(t).await;
+    assert!(t.try_act(&fay, "LmsCourse", course, "buy", json!({})).await.is_err(), "nothing to buy");
+    t.insert(&fay, "LmsEnrollment", json!({"course": course.to_string()})).await;
+    assert_eq!(counts(t).await, before, "enrolled with no purchase, invoice, payment or receipt");
+}

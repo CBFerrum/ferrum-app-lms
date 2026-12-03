@@ -384,6 +384,10 @@ async fn again(hc: &mut HookCtx<'_>, purchases: &[Uuid], learner: &str, what: &s
     let sctx = sys(hc.ctx);
     let first = *purchases.iter().min().ok_or_else(|| Error::internal("no purchase"))?;
     let doc = hc.kernel.get_tx(&sctx, hc.tx, "LmsCoursePurchase", first, true).await?;
+    // Read again under the row lock the payment's events take: cancelled or paid meanwhile, there is nothing to ask for.
+    if s(&doc, "status") != Some(AWAITING) {
+        return Ok(());
+    }
     let invoice = id(&doc, "sales_invoice").ok_or_else(|| Error::internal("a purchase without its invoice"))?;
     let status = match id(&doc, "payment") {
         Some(pi) => {
@@ -443,6 +447,11 @@ pub(crate) async fn follow(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> 
         }
         if !late.is_empty() {
             give_back(k, ctx, tx, &late, pi, &payment).await?;
+        }
+        // All of it given back through Payments (a person there refunded it, not a withdrawal here): the access ends.
+        let taken = d(&payment, "captured_amount");
+        if taken > Decimal::ZERO && d(&payment, "refunded_amount") >= taken {
+            end_access(k, ctx, tx, invoice, None).await?;
         }
     } else if ENDED.contains(&status) {
         let mut cancelled = false;
@@ -550,7 +559,8 @@ impl EventSink for CoursePayments {
         let topic = ev.topic.strip_prefix("payments.").unwrap_or_default();
         let ours = ev.payload.get("source_entity").and_then(Value::as_str) == Some("LmsCoursePurchase")
             && ev.payload.get("purpose").and_then(Value::as_str) == Some(PURPOSE);
-        if !ours || !matches!(topic, "intent_captured" | "intent_capture_reversed" | "intent_voided" | "intent_expired" | "intent_failed") {
+        if !ours || !matches!(topic, "intent_captured" | "intent_capture_reversed" | "intent_voided" | "intent_expired" | "intent_failed" | "refund_succeeded")
+        {
             return Ok(());
         }
         let Some(source) = ev.payload.get("source_id").and_then(Value::as_str).and_then(|v| v.parse::<Uuid>().ok()) else { return Ok(()) };
@@ -580,34 +590,43 @@ pub struct ReturnHook;
 impl DocHook for ReturnHook {
     async fn on_submit(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
         let Some(original) = id(doc, "return_against").filter(|_| b(doc, "is_return")) else { return Ok(()) };
-        let found: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
-            "select id, enrollment from e_lms_course_purchase where tenant_id = $1 and sales_invoice = $2 and status = 'Paid' order by id for update",
-        )
-        .bind(hc.ctx.tenant)
-        .bind(original)
-        .fetch_all(&mut **hc.tx)
-        .await?;
-        let sctx = sys(hc.ctx);
-        for (purchase, enrolment) in found {
-            let mut v = Doc::new();
-            set(&mut v, "status", REFUNDING);
-            set(&mut v, "credit_note", s(doc, "id").unwrap_or_default());
-            hc.kernel.set_values_tx(&sctx, hc.tx, "LmsCoursePurchase", purchase, v).await?;
-            if let Some(e) = enrolment {
-                let status: Option<String> = sqlx::query_scalar("select status from e_lms_enrollment where tenant_id = $1 and id = $2")
-                    .bind(hc.ctx.tenant)
-                    .bind(e)
-                    .fetch_optional(&mut **hc.tx)
-                    .await?;
-                if status.as_deref() == Some(ACTIVE) {
-                    let mut w = Doc::new();
-                    set(&mut w, "status", WITHDRAWN);
-                    hc.kernel.update_tx(&elevated(hc.ctx), hc.tx, "LmsEnrollment", e, w, None).await?;
-                }
+        end_access(hc.kernel, hc.ctx, hc.tx, original, s(doc, "id").map(str::to_string)).await
+    }
+}
+
+/// The money for the purchases of `invoice` came back (a credit note against it, or a refund of all of it in Payments):
+/// each purchase still Paid becomes Refund Requested (with the credit note, when one) and its enrolment is withdrawn,
+/// progress kept. Under the purchases' row locks, the ones `follow` and a withdrawal take: once, whoever comes second.
+async fn end_access(k: &Kernel, ctx: &Ctx, tx: &mut Tx, invoice: Uuid, credit_note: Option<String>) -> Result<()> {
+    let found: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+        "select id, enrollment from e_lms_course_purchase where tenant_id = $1 and sales_invoice = $2 and status = 'Paid' order by id for update",
+    )
+    .bind(ctx.tenant)
+    .bind(invoice)
+    .fetch_all(&mut **tx)
+    .await?;
+    let sctx = sys(ctx);
+    for (purchase, enrolment) in found {
+        let mut v = Doc::new();
+        set(&mut v, "status", REFUNDING);
+        if let Some(note) = &credit_note {
+            set(&mut v, "credit_note", note.as_str());
+        }
+        k.set_values_tx(&sctx, tx, "LmsCoursePurchase", purchase, v).await?;
+        if let Some(e) = enrolment {
+            let status: Option<String> = sqlx::query_scalar("select status from e_lms_enrollment where tenant_id = $1 and id = $2")
+                .bind(ctx.tenant)
+                .bind(e)
+                .fetch_optional(&mut **tx)
+                .await?;
+            if status.as_deref() == Some(ACTIVE) {
+                let mut w = Doc::new();
+                set(&mut w, "status", WITHDRAWN);
+                k.update_tx(&elevated(ctx), tx, "LmsEnrollment", e, w, None).await?;
             }
         }
-        Ok(())
     }
+    Ok(())
 }
 
 /// On enrolments: withdrawing from a paid course within the refund period gives the price back.
@@ -627,6 +646,10 @@ impl DocHook for EnrollmentHook {
         }
         let sctx = sys(hc.ctx);
         let p = hc.kernel.get_tx(&sctx, hc.tx, "LmsCoursePurchase", purchase, true).await?;
+        // Read again under the row lock: refunded meanwhile (a credit note, a refund in Payments), nothing is asked twice.
+        if s(&p, "status") != Some(PAID) {
+            return Ok(());
+        }
         if id(&p, "bundle").is_some() {
             // A bundle is sold at one price: the store refunds it whole (a credit note withdraws its courses).
             return Ok(());
