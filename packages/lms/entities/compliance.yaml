@@ -11,6 +11,7 @@
   module: learn
   title_field: rule_name
   description: "Enrols everyone who matches into a course or programme, at the next upkeep after they match (a new joiner, a transfer) and never twice. Preview says how many people it would enrol before it is switched on."
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: rule_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
     - {name: active, type: check, label: Switched On, in_list: true, in_filter: true, description: "Only a switched-on rule enrols people"}
@@ -43,6 +44,7 @@
   module: learn
   title_field: programme_name
   description: "The training a group of people must complete: courses with their own due days and whether each repeats. Enrolment rules that name it enrol its audience in every course; the Programme Status report shows each person and course."
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: programme_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
     - {name: description, type: text, max_length: 2000}

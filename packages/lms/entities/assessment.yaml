@@ -21,6 +21,7 @@
   module: learn
   title_field: title
   description: "Questions from the course's question bank with a pass mark, attempt and time limits. Learners never read it directly: they start attempts from their enrolment, and see the questions without their answers."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}
@@ -68,6 +69,7 @@
   module: learn
   title_field: question
   description: "A question of a course's question bank, with its answer key. Only instructors and LMS managers can read it."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: question, type: markdown, required: true, max_length: 10000, in_list: true}
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}
@@ -90,6 +92,7 @@
   module: learn
   title_field: title
   description: "Work learners hand in (text and/or a file) for an instructor to grade."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}
@@ -118,6 +121,7 @@
         effect: transactional_action
         returns: {type: object, properties: {assigned: {type: integer}, submissions: {type: integer}, short: {type: integer}}}
         completion: "Every current submission of the assignment has as many reviewers as it asks for, or as many as there are other learners who handed in (short counts those with fewer); running it again assigns only what is missing"
+        agent: {money: false, destructive: false, decides: false}
   list: {columns: [title, course, due_date, max_score], sort: title asc}
 
 - name: LmsGroupMember
@@ -134,6 +138,7 @@
   title_field: group_name
   unique: [[assignment, group_name]]
   description: "Learners who hand in one piece of work together for a group assignment. A learner is in one group of an assignment."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: assignment, type: link, to: LmsAssignment, required: true, in_list: true, in_filter: true, on_delete: cascade}
     - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
@@ -148,6 +153,7 @@
   module: learn
   title_field: category_name
   description: "A heading of question banks (Easy, Chapter 2): quizzes draw questions at random by category."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: category_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
     - {name: description, type: text, max_length: 2000}
@@ -175,6 +181,7 @@
   module: learn
   title_field: title
   description: "Criteria with levels and points, attached to an assignment or an essay question: the grader picks a level of each criterion, and the learner sees the filled rubric with their result."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}

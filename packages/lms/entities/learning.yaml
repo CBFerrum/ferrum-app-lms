@@ -8,6 +8,7 @@
   numbering: {template: "ENR-{YYYY}-{seq:6}"}
   unique: [[course, learner, cycle]]
   description: "A learner in a course. Learners enrol themselves in published courses (prerequisites and cohort capacity permitting); instructors enrol others. Progress is computed by the server."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}
     - {name: learner, type: email, required: true, in_list: true, in_filter: true, description: "The learner's sign-in email; yours when empty"}
@@ -36,14 +37,14 @@
     - {label: Progress, fields: [progress_percent, completed_lessons, total_lessons, last_lesson, last_activity_at, completed_at, certificate]}
     - {label: History, collapsible: true, fields: [enrolled_at, enrolled_on, enrolled_by, due_reminder_at, overdue_reminder_at]}
   actions:
-    - {name: complete_lesson, label: Mark Lesson Complete, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: lesson, type: data, label: Lesson, required: true, description: "The id of the lesson"}], contract: {effect: transactional_action, returns: {type: object}, completion: "The lesson is recorded as done for the learner (once), their progress is worked out again and, when every required lesson is done, the enrolment completes with its certificate"}}
-    - {name: open_lesson, label: Open Lesson, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: lesson, type: data, label: Lesson, required: true, description: "The id of the lesson"}], contract: {effect: transactional_action, returns: {type: object}, completion: "The lesson is the enrolment's resume point and what the learner may read of it is answered"}}
-    - {name: start_quiz, label: Start Quiz, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: quiz, type: data, label: Quiz, required: true, description: "The id of the quiz"}], contract: {effect: transactional_action, returns: {type: object, properties: {attempt: {type: object}, resumed: {type: boolean}}}, completion: "The learner has an attempt of the quiz in progress, a new one or the one they left, within the quiz's attempt limit"}}
-    - {name: scorm_commit, label: Save SCORM Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "What the SCORM package recorded is kept for the learner's lesson and, when it reports completion, the lesson is done"}}
-    - {name: video_progress, label: Save Video Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "The seconds watched are kept for the learner's uploaded video and, at the lesson's share, the lesson is done"}}
+    - {name: complete_lesson, label: Mark Lesson Complete, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: lesson, type: data, label: Lesson, required: true, description: "The id of the lesson"}], contract: {effect: transactional_action, returns: {type: object}, completion: "The lesson is recorded as done for the learner (once), their progress is worked out again and, when every required lesson is done, the enrolment completes with its certificate", agent: {money: false, destructive: false, decides: false}}}
+    - {name: open_lesson, label: Open Lesson, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: lesson, type: data, label: Lesson, required: true, description: "The id of the lesson"}], contract: {effect: transactional_action, returns: {type: object}, completion: "The lesson is the enrolment's resume point and what the learner may read of it is answered", agent: {money: false, destructive: false, decides: false}}}
+    - {name: start_quiz, label: Start Quiz, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: quiz, type: data, label: Quiz, required: true, description: "The id of the quiz"}], contract: {effect: transactional_action, returns: {type: object, properties: {attempt: {type: object}, resumed: {type: boolean}}}, completion: "The learner has an attempt of the quiz in progress, a new one or the one they left, within the quiz's attempt limit", agent: {money: false, destructive: false, decides: false}}}
+    - {name: scorm_commit, label: Save SCORM Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "What the SCORM package recorded is kept for the learner's lesson and, when it reports completion, the lesson is done", agent: {money: false, destructive: false, decides: false}}}
+    - {name: video_progress, label: Save Video Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "The seconds watched are kept for the learner's uploaded video and, at the lesson's share, the lesson is done", agent: {money: false, destructive: false, decides: false}}}
     - {name: outline, label: Course Outline, permission: read, hidden: true, read_only: true, contract: {effect: query, returns: {type: object}, completion: "The course's chapters and lessons with this learner's progress; nothing changes"}}
-    - {name: withdraw, label: Withdraw, permission: read, condition: "doc.status == 'Active'", confirm: "Leave this course? Your progress is kept if you enrol again.", contract: {effect: transactional_action, returns: {type: object, properties: {enrollment: {type: object}}}, completion: "The enrolment is Withdrawn and its place in a cohort is free; progress is kept if the learner enrols again"}}
-    - {name: reactivate, label: Enrol Again, permission: read, condition: "doc.status == 'Withdrawn'", contract: {effect: transactional_action, returns: {type: object, properties: {enrollment: {type: object}}}, completion: "The enrolment is Active again if the course takes enrolments now and the learner meets its rules; the cohort's place is taken if there is one"}}
+    - {name: withdraw, label: Withdraw, permission: read, condition: "doc.status == 'Active'", confirm: "Leave this course? Your progress is kept if you enrol again.", contract: {effect: transactional_action, returns: {type: object, properties: {enrollment: {type: object}}}, completion: "The enrolment is Withdrawn and its place in a cohort is free; progress is kept if the learner enrols again", agent: {money: false, destructive: true, decides: false}}}
+    - {name: reactivate, label: Enrol Again, permission: read, condition: "doc.status == 'Withdrawn'", contract: {effect: transactional_action, returns: {type: object, properties: {enrollment: {type: object}}}, completion: "The enrolment is Active again if the course takes enrolments now and the learner meets its rules; the cohort's place is taken if there is one", agent: {money: false, destructive: false, decides: false}}}
   list: {columns: [number, learner_name, course, status, due_date, progress_percent], sort: created_at desc}
 
 - name: LmsLessonProgress
@@ -54,6 +55,7 @@
   owner_fields: [learner]
   unique: [[enrollment, lesson]]
   description: "A lesson a learner completed. Recorded by the server (mark complete, a passed quiz, a passing assignment)."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: enrollment, type: link, to: LmsEnrollment, required: true, in_filter: true, on_delete: cascade}
     - {name: lesson, type: link, to: LmsLesson, required: true, in_filter: true}
@@ -74,6 +76,7 @@
   owner_fields: [learner]
   unique: [[enrollment, lesson]]
   description: "A learner's run of a SCORM, xAPI, LTI or uploaded-video lesson: its status, score (for a video, the share watched) and time (watched), and for SCORM what the package recorded (resumed next time). Written by Learn's player, its xAPI endpoint and the grades LTI tools send; completed or passed, the lesson is completed."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: enrollment, type: link, to: LmsEnrollment, required: true, in_filter: true, on_delete: cascade}
     - {name: lesson, type: link, to: LmsLesson, required: true, in_filter: true, on_delete: cascade}
@@ -119,6 +122,7 @@
   numbering: {template: "QA-{YYYY}-{seq:6}"}
   unique: [[quiz, enrollment, attempt_no]]
   description: "One sitting of a quiz: the questions as shown (never their answers before submission), the learner's answers, the server-side clock and the exact score. Started with the start_quiz action of an enrolment."
+  agent: {money: false, decides: [score, passed], sends: false}
   fields:
     - {name: quiz, type: link, to: LmsQuiz, required: true, read_only: true, in_filter: true}
     - {name: quiz_title, type: data, read_only: true, in_list: true}
@@ -145,8 +149,8 @@
     - {label: Result, fields: [score, max_score, percentage, passing_percentage, passed]}
     - {label: Answers, fields: [answers]}
   actions:
-    - {name: save_answers, label: Save Answers, permission: read, condition: "doc.status == 'In Progress'", hidden: true, contract: {effect: transactional_action, returns: {type: object, properties: {attempt: {type: object}}}, completion: "The answers given so far are kept in the attempt while time remains"}}
-    - {name: submit_answers, label: Submit, permission: read, condition: "doc.status == 'In Progress'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "The attempt is closed and its answers are marked; what a person must grade waits for them"}}
+    - {name: save_answers, label: Save Answers, permission: read, condition: "doc.status == 'In Progress'", hidden: true, contract: {effect: transactional_action, returns: {type: object, properties: {attempt: {type: object}}}, completion: "The answers given so far are kept in the attempt while time remains", agent: {money: false, destructive: false, decides: false}}}
+    - {name: submit_answers, label: Submit, permission: read, condition: "doc.status == 'In Progress'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "The attempt is closed and its answers are marked; what a person must grade waits for them", agent: {money: false, destructive: false, decides: false}}}
     - {name: review, label: Review Answers, permission: write, read_only: true, contract: {effect: query, returns: {type: object}, completion: "Each answer of the attempt as its grader reads it, with the key and the rubric; nothing changes"}}
     - name: grade_answers
       label: Grade Answers
@@ -161,6 +165,7 @@
         effect: transactional_action
         returns: {type: object, properties: {attempt: {type: object}, waiting_for: {type: string}}}
         completion: "This grader's grade of the answer is kept. Without a second grader it is final. With one, it is final when two graders agree or a third has graded; until then waiting_for says who grades next. When no answer of the attempt waits, its result is final and the learner is told"
+        agent: {money: false, destructive: false, decides: true}
   list: {columns: [number, quiz_title, learner, attempt_no, status, percentage, passed], sort: created_at desc}
 
 - name: LmsAssignmentSubmission
@@ -174,6 +179,7 @@
   # existing submissions are unaffected by the second key.
   unique: [[assignment, enrollment, submission_no], [copied_from, enrollment]]
   description: "A learner's work for an assignment. The learner may edit it until it is graded; instructors grade it with the grade action."
+  agent: {money: false, decides: [score, passed, feedback], sends: false}
   fields:
     - {name: assignment, type: link, to: LmsAssignment, required: true, in_list: true, in_filter: true}
     - {name: assignment_title, type: data, fetch_from: assignment.title, read_only: true}
@@ -214,6 +220,7 @@
         effect: transactional_action
         returns: {type: object, properties: {submission: {type: object}}}
         completion: "The submission is Graded with its score (from the rubric's levels when the assignment has one) or sent back as Needs Revision; a passing grade completes the assignment's lesson; the learner is told, and for group work every member of the group gets the same result"
+        agent: {money: false, destructive: false, decides: true}
   list: {columns: [number, assignment_title, learner_name, status, score, passed], sort: created_at desc}
 
 - name: LmsPeerReview
@@ -224,6 +231,7 @@
   owner_fields: [reviewer]
   unique: [[submission, reviewer]]
   description: "A learner's review of another learner's submission: assigned by the assignment's Assign Peer Reviews action, done once with the Review action."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: submission, type: link, to: LmsAssignmentSubmission, required: true, read_only: true, in_filter: true, on_delete: cascade}
     - {name: assignment, type: link, to: LmsAssignment, read_only: true, in_list: true, in_filter: true}
@@ -250,6 +258,7 @@
         effect: transactional_action
         returns: {type: object, properties: {status: {type: string}, score: {type: string}}}
         completion: "The review is Done with the reviewer's comment and score; it cannot be changed afterwards"
+        agent: {money: false, destructive: false, decides: true}
   list: {columns: [assignment_title, reviewer_name, status, score, done_at], sort: created_at desc}
 
 - name: LmsCertificate
@@ -261,6 +270,7 @@
   search_fields: [course_title, verification_code]
   numbering: {template: "CERT-{YYYY}-{seq:6}", gapless: true, date_field: issued_on}
   description: "Issued once per completed enrolment when the course gives certificates. Anyone can verify it by its code on the public site."
+  agent: {money: false, decides: [status], sends: false}
   fields:
     - {name: enrollment, type: link, to: LmsEnrollment, required: true, unique: true, read_only: true}
     - {name: course, type: link, to: LmsCourse, required: true, read_only: true, in_filter: true}
@@ -290,4 +300,5 @@
         effect: transactional_action
         returns: {type: object, properties: {certificate: {type: object}}}
         completion: "The certificate is Revoked with the reason and verification shows it so"
+        agent: {money: false, destructive: true, decides: true}
   list: {columns: [number, learner_name, course_title, issued_on, expires_on, status], sort: issued_on desc}

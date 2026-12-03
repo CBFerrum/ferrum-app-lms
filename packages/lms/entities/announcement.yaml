@@ -5,6 +5,7 @@
   title_field: title
   owner_fields: [author]
   description: "Something an instructor told everyone in a course. Written with the course's Announce action; kept as it was sent."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: course, type: link, to: LmsCourse, required: true, read_only: true, in_list: true, in_filter: true, on_delete: cascade}
     - {name: title, type: data, required: true, max_length: 200, read_only: true, in_list: true}

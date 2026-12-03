@@ -11,6 +11,7 @@
   module: learn
   title_field: scale_name
   description: "Course totals to letters or bands, as the workspace defines them."
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: scale_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
     - {name: bands, type: table, of: LmsGradeBand, required: true}
@@ -30,6 +31,7 @@
   module: learn
   title_field: title
   description: "Something graded in a course's gradebook: a quiz (its best final attempt), an assignment (its latest graded submission, less any late penalty), a live session (attended: full marks), or marks an instructor enters."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}
@@ -54,6 +56,7 @@
   owner_fields: [learner]
   unique: [[item, enrollment]]
   description: "A learner's marks for a grade item, entered by an instructor: the marks of a manual item, an override of what Learn works out, or the item excused."
+  agent: {money: false, decides: [points, excused, comment], sends: false}
   fields:
     - {name: item, type: link, to: LmsGradeItem, required: true, in_list: true, in_filter: true}
     - {name: enrollment, type: link, to: LmsEnrollment, required: true, in_filter: true, on_delete: cascade}

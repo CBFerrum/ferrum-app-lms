@@ -3,6 +3,8 @@ version: 0.8.0
 label: Learn
 description: Learning management — courses with chapters and lessons, learning paths, cohorts with live sessions, question banks and timed quizzes, graded assignments, enrolments with server-computed progress, certificates that can expire and be recertified, due dates, enrolment rules, training programmes and a manager's team report, with public verification and a public course catalog.
 depends: [core]
+# Learn's own SQL tables (sql/001_lms.sql): none records money.
+plain_tables: [lms_session_reminder, lms_xapi_statement, lms_xapi_state, lms_lti_jti, lms_session_attendance, lms_session_closed, lms_grading_note, lms_video_key]
 
 modules:
   - name: learn

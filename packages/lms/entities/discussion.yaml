@@ -11,6 +11,7 @@
   title_field: title
   owner_fields: [author]
   description: "A thread or a reply in a course's discussion, or a lesson's. Enrolled learners and the course's instructors write them on the course page (its discuss action); instructors mark answers, pin, close and remove them. A removed post stays, with who removed it and why, and learners no longer read it."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: course, type: link, to: LmsCourse, required: true, read_only: true, in_list: true, in_filter: true}
     - {name: lesson, type: link, to: LmsLesson, read_only: true, in_filter: true, on_delete: set_null, description: "A lesson's discussion; the course's when empty"}
@@ -33,9 +34,9 @@
     - {name: last_post_at, type: datetime, read_only: true, in_list: true}
     - {name: followers, type: table, of: LmsPostFollower, read_only: true, description: "Told of each reply in the thread"}
   actions:
-    - {name: pin, label: Pin or Unpin, permission: write, condition: "doc.thread == null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The thread is pinned, or unpinned when it was pinned"}}
-    - {name: close, label: Close or Reopen, permission: write, condition: "doc.thread == null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The thread takes no more replies, or takes them again when it was closed"}}
-    - {name: mark_answer, label: Mark as Answer, permission: write, condition: "doc.thread != null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The reply is marked as the instructor's answer, or unmarked when it was"}}
+    - {name: pin, label: Pin or Unpin, permission: write, condition: "doc.thread == null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The thread is pinned, or unpinned when it was pinned", agent: {money: false, destructive: false, decides: false}}}
+    - {name: close, label: Close or Reopen, permission: write, condition: "doc.thread == null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The thread takes no more replies, or takes them again when it was closed", agent: {money: false, destructive: false, decides: false}}}
+    - {name: mark_answer, label: Mark as Answer, permission: write, condition: "doc.thread != null", contract: {effect: transactional_action, returns: {type: object, properties: {post: {type: object}}}, completion: "The reply is marked as the instructor's answer, or unmarked when it was", agent: {money: false, destructive: false, decides: true}}}
     - name: remove
       label: Remove
       permission: write
@@ -46,4 +47,5 @@
         effect: transactional_action
         returns: {type: object, properties: {post: {type: object}}}
         completion: "The post is removed from view with the reason and the instructor who removed it"
+        agent: {money: false, destructive: true, decides: true}
   list: {columns: [title, author_name, course, replies, reported, removed], sort: last_post_at desc}

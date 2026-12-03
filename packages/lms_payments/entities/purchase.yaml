@@ -7,6 +7,7 @@
   owner_fields: [learner]
   numbering: {template: "CPU-{YYYY}-{seq:6}"}
   description: "A learner buying a paid course: invoiced when they ask to pay, enrolled when the payment arrives, refunded when they withdraw within the refund period. Made by the course's Buy action; changed only by Learn."
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: course, type: link, to: LmsCourse, required: true, read_only: true, in_list: true, in_filter: true}
     - {name: learner, type: email, required: true, read_only: true, in_list: true, in_filter: true}
@@ -38,6 +39,7 @@
   module: learn
   title_field: title
   description: "Paid courses sold together at one price. The price is an ERP promotion giving a Bundle Price over the courses' items on the Learn channel; buying the bundle invoices every course at once, the promotion prices it, and the payment enrols the learner in each."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: on_sale, type: check, default: 1, label: On Sale, in_list: true, in_filter: true}
@@ -56,4 +58,5 @@
         effect: transactional_action
         returns: {type: object}
         completion: "The bundle is invoiced to the caller, a payment is asked for through the store and the courses open as the payment arrives"
+        agent: {money: false, destructive: false, decides: true}
   list: {columns: [title, price, on_sale], sort: title asc}

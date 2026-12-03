@@ -2,6 +2,7 @@
   label: Learn Settings
   kind: settings
   module: learn
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: public_url, type: url, label: Public URL, description: "Address people reach this server at (e.g. https://erp.example.com); used for certificate verification links and in emails"}
     - {name: email_notifications, type: check, default: true, description: "Also email learners and instructors when the Mail app is installed (in-app notifications are always sent)"}
@@ -23,6 +24,7 @@
   kind: master
   module: learn
   title_field: category_name
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: category_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
     - {name: description, type: text, max_length: 2000}
@@ -50,6 +52,7 @@
   search_fields: [slug, tags]
   owner_fields: [instructors.instructor]
   description: "A course: chapters of ordered lessons (articles, videos, documents, quizzes, assignments). Its instructors and LMS managers edit it; learners enrol once it is published."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: slug, type: data, unique: true, max_length: 100, in_list: true, description: "Name in links: lower-case letters, digits and hyphens; made from the title when empty"}
@@ -96,6 +99,7 @@
         effect: transactional_action
         returns: {type: object, properties: {enrolled: {type: array}, already_enrolled: {type: array}, skipped: {type: array}}}
         completion: "Each listed person who may be enrolled has an Active enrolment in the course (in the cohort when one is given) and is told; the others are answered with the reason they were not (at most 500 a call)"
+        agent: {money: false, destructive: false, decides: true}
     - name: announce
       label: Announce
       permission: write
@@ -107,6 +111,7 @@
         effect: transactional_action
         returns: {type: object, properties: {announcement: {type: string, format: uuid}, told: {type: integer}}}
         completion: "The announcement is kept on the course and a message to each learner whose enrolment is not withdrawn is queued in the same transaction; delivery of the emails is not confirmed"
+        agent: {money: false, destructive: false, decides: true}
     # The course's discussion, for its enrolled learners and instructors (Learn's pages send these).
     - name: discuss
       label: Post in the Discussion
@@ -121,6 +126,7 @@
         effect: transactional_action
         returns: {type: object, properties: {post: {type: object}}}
         completion: "The post is kept in the course's discussion (a new thread, or a reply that the thread's followers are told of)"
+        agent: {money: false, destructive: false, decides: false}
     - name: follow
       label: Follow a Thread
       permission: read
@@ -132,6 +138,7 @@
         effect: transactional_action
         returns: {type: object, properties: {following: {type: boolean}}}
         completion: "The caller follows the thread, or no longer does when Follow is unticked"
+        agent: {money: false, destructive: false, decides: false}
     - name: report_post
       label: Report a Post
       permission: read
@@ -143,6 +150,7 @@
         effect: transactional_action
         returns: {type: object, properties: {reported: {type: boolean}}}
         completion: "The post is reported with the reason and the course's instructors are told"
+        agent: {money: false, destructive: false, decides: false}
     - name: join_waitlist
       label: Join a Cohort's Waitlist
       permission: read
@@ -154,6 +162,7 @@
         returns: {type: object, properties: {entry: {type: string, format: uuid}, position: {type: integer}}}
         completion: "The caller is on the cohort's waitlist once, at the position answered; joining again keeps their place"
         compensate_with: leave_waitlist
+        agent: {money: false, destructive: false, decides: false}
     - name: leave_waitlist
       label: Leave a Cohort's Waitlist
       permission: read
@@ -164,6 +173,7 @@
         effect: transactional_action
         returns: {type: object, properties: {left: {type: boolean}}}
         completion: "The caller is no longer waiting for the cohort; left is false when they were not"
+        agent: {money: false, destructive: false, decides: false}
   list: {columns: [title, status, visibility, category, lesson_count], sort: title asc}
 
 - name: LmsChapter
@@ -171,6 +181,7 @@
   kind: master
   module: learn
   title_field: title
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
@@ -185,6 +196,7 @@
   title_field: title
   unique: [[quiz], [assignment]]
   description: "A step of a course. Articles, videos and documents are completed by marking them done; quiz lessons when the quiz is passed; assignment lessons when the submission passes; SCORM and xAPI lessons when their package says completed or passed; LTI lessons when their tool sends a completed score (or the learner marks them done, when it sends none); live lessons when the learner attends the live session of a cohort that names the lesson."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: chapter, type: link, to: LmsChapter, required: true, in_list: true, in_filter: true}
@@ -235,6 +247,7 @@
   module: learn
   title_field: title
   description: "Courses to take, in order when Take in Order is ticked. Joining a published path enrols the learner in the courses they may enrol in; the rest open as they complete courses."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: status, type: select, options: [Draft, Published, Archived], required: true, default: Draft, in_list: true, in_filter: true}
@@ -251,6 +264,7 @@
         effect: transactional_action
         returns: {type: object, properties: {progress: {type: string, format: uuid}, status: {type: string}, enrolled: {type: array}, already_enrolled: {type: array}, skipped: {type: array}, locked: {type: array}}}
         completion: "The caller has joined the path once and is enrolled in each course of it they may enrol in now: all of them, or the first not completed when the path is in order. Joining again changes nothing and answers the same"
+        agent: {money: false, destructive: false, decides: false}
   list: {columns: [title, status], sort: title asc}
 
 - name: LmsPathProgress
@@ -262,6 +276,7 @@
   owner_fields: [learner]
   unique: [[path, learner]]
   description: "A learner who joined a learning path: Active until every course of the path is completed. Written by Learn."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: path, type: link, to: LmsLearningPath, required: true, read_only: true, in_list: true, in_filter: true, on_delete: cascade}
     - {name: path_title, type: data, fetch_from: path.title, read_only: true, in_list: true}
@@ -285,6 +300,7 @@
   module: learn
   title_field: venue_name
   description: "A room where live sessions are held. Two sessions cannot overlap in one venue, and a cohort that meets in it has at most its seats."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: venue_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
     - {name: address, type: text, max_length: 500}
@@ -316,6 +332,7 @@
   title_field: title
   owner_fields: [instructors.instructor]
   description: "A group taking a course together, with dates, a capacity and live sessions. Its members are the enrolments that name it."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: course, type: link, to: LmsCourse, required: true, in_list: true, in_filter: true}
@@ -345,6 +362,7 @@
         effect: transactional_action
         returns: {type: object, properties: {time_zone: {type: string}, scheduled: {type: array}}}
         completion: "The cohort holds the series of live sessions at the same wall-clock time in its time zone, each with the link given"
+        agent: {money: false, destructive: false, decides: false}
     - name: mark_attendance
       label: Mark Attendance
       permission: write
@@ -357,6 +375,7 @@
         effect: transactional_action
         returns: {type: object}
         completion: "The learner's attendance at the session is recorded as marked by the instructor, and the lesson the session credits is done for them when they attended"
+        agent: {money: false, destructive: false, decides: true}
     - name: session_attendance
       label: Session Attendance
       permission: write
@@ -378,6 +397,7 @@
   owner_fields: [learner]
   unique: [[cohort, learner]]
   description: "A learner waiting for a place in a full cohort. Written by the course's Join Waitlist and Leave Waitlist actions and by Learn when a place frees."
+  agent: {money: false, decides: false, sends: false}
   fields:
     - {name: cohort, type: link, to: LmsCohort, required: true, read_only: true, in_list: true, in_filter: true, on_delete: cascade}
     - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
@@ -396,6 +416,7 @@
   module: learn
   title_field: tool_name
   description: "An external learning tool lessons open by LTI 1.3. Register it in the tool with the platform addresses below; it gets its client and deployment ids here."
+  agent: {money: false, decides: true, sends: false}
   fields:
     - {name: tool_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
     - {name: login_url, type: url, label: Login Address, required: true, description: "The tool's OIDC login initiation address"}
