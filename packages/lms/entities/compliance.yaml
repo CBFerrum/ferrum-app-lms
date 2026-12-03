@@ -25,7 +25,7 @@
     - {label: Who, fields: [audience, criteria]}
     - {label: Then, fields: [due_days, when_no_longer_matching]}
   actions:
-    - {name: preview, label: Preview, permission: read}
+    - {name: preview, label: Preview, permission: read, read_only: true, contract: {effect: query, returns: {type: object, properties: {matching: {type: integer}, would_enrol: {type: integer}, enrolments: {type: integer}, open_courses: {type: integer}, already_enrolled: {type: integer}, switched_on: {type: boolean}}}, completion: "How many people the rule matches now and how many would be enrolled; nothing is enrolled or changed"}}
   list: {columns: [rule_name, course, programme, audience, active], sort: rule_name asc}
 
 - name: LmsProgrammeCourse

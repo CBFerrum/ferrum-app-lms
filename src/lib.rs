@@ -24,12 +24,16 @@ mod discussion;
 mod enrollment;
 mod gradebook;
 mod grading;
+mod group;
+mod hr;
 mod keys;
 mod live;
 mod lti;
 mod media;
 mod notice;
+mod path;
 mod payments;
+mod peer;
 mod quiz;
 mod reports;
 mod rules;
@@ -37,7 +41,9 @@ pub mod scorm;
 mod signup;
 mod site;
 mod util;
+mod venue;
 mod video;
+mod waitlist;
 pub mod xapi;
 
 use ferrum_domain::reports::ReportSource;
@@ -68,6 +74,9 @@ pub fn register(hooks: &mut HookRegistry) {
         .register("LmsChapter", Arc::new(catalog::ChapterHook))
         .register("LmsLesson", Arc::new(catalog::LessonHook))
         .register("LmsLearningPath", Arc::new(catalog::PathHook))
+        .register("LmsPathProgress", Arc::new(path::ProgressHook))
+        .register("LmsCourse", Arc::new(waitlist::WaitlistHook))
+        .register("LmsWaitlistEntry", Arc::new(waitlist::EntryHook))
         .register("LmsCohort", Arc::new(cohort::CohortHook))
         .register("LmsEnrollmentRule", Arc::new(rules::RuleHook))
         .register("LmsProgramme", Arc::new(rules::ProgrammeHook))
@@ -83,6 +92,8 @@ pub fn register(hooks: &mut HookRegistry) {
         .register("LmsCourse", Arc::new(announce::AnnounceHook))
         .register("LmsAnnouncement", Arc::new(announce::NoticeHook))
         .register("LmsAssignmentSubmission", Arc::new(assignment::SubmissionHook))
+        .register("LmsPeerReview", Arc::new(peer::PeerReviewHook))
+        .register("LmsAssignmentGroup", Arc::new(group::GroupHook))
         .register("LmsEnrollment", Arc::new(enrollment::EnrollmentHook))
         .register("LmsLessonProgress", Arc::new(enrollment::ProgressHook))
         .register("LmsPackageProgress", Arc::new(scorm::ProgressHook))
@@ -104,6 +115,10 @@ pub fn register(hooks: &mut HookRegistry) {
 /// The manifest of the connector app with Commerce (`connectors/payments/app.yaml`): its package is
 /// `lms_payments`, its code this crate's. It ships with Learn.
 pub const CONNECTOR_MANIFEST: &str = include_str!("../connectors/payments/app.yaml");
+
+/// The manifest of the connector app with HR (`connectors/hr/app.yaml`): its package is `lms_hr`, its code this crate's.
+/// It ships with Learn.
+pub const HR_CONNECTOR_MANIFEST: &str = include_str!("../connectors/hr/app.yaml");
 
 /// This app's reports.
 pub fn reports() -> Vec<Arc<dyn ReportSource>> {
@@ -129,10 +144,12 @@ pub async fn maintenance_at(k: &Kernel, tenant: Uuid, at: chrono::DateTime<chron
         ("session reminders", cohort::send_reminders(k, &ctx).await),
         ("live attendance", live::close_ended(k, &ctx).await),
         ("completions", enrollment::complete_ready(k, &ctx).await),
+        ("learning paths", path::advance_paths(k, &ctx).await),
         ("due reminders", enrollment::send_due_reminders(k, &ctx, at).await),
         ("expired certificates", certificate::expire_all(k, &ctx, at).await),
         ("recertification", enrollment::recertify(k, &ctx, at).await),
         ("enrolment rules", rules::apply(k, &ctx, at).await),
+        ("waitlists", waitlist::promote_all(k, &ctx).await),
         ("lapsed purchases", payments::cancel_lapsed(k, &ctx).await),
         ("purge", purge(k, tenant).await),
         ("lti tokens", lti::purge(k, tenant).await),
@@ -169,8 +186,13 @@ mod tests {
         let mut all = ferrum_domain::packages().expect("platform packages");
         all.extend(ferrum_app_erp::packages().expect("ERP's packages"));
         // Paid Courses sell through Commerce's payment requests (its Finance connector is left out here).
-        all.extend(ferrum_app_commerce::packages().expect("Commerce's packages").into_iter().filter(|p| p.name() != "commerce_subscriptions"));
-        all.extend(super::packages().expect("app packages"));
+        all.extend(
+            ferrum_app_commerce::packages()
+                .expect("Commerce's packages")
+                .into_iter()
+                .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
+        );
+        all.extend(super::packages().expect("app packages").into_iter().filter(|p| p.name() != super::hr::PACKAGE));
         let catalog = ferrum_meta::Catalog::from_packages(all).unwrap_or_else(|e| panic!("{e}"));
         let selling = ferrum_meta::effective::build(&catalog, &["lms".into(), "commerce".into(), super::payments::PACKAGE.into()], &[], 1)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -182,6 +204,16 @@ mod tests {
             catalog.package(super::payments::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
         assert_eq!(uses, [(super::payments::REQUEST_PAYMENT, "^0.6"), (super::payments::REFUND, "^0.6")]);
         assert!(super::CONNECTOR_MANIFEST.contains("packages: [lms_payments]"));
+        // The connector with HR calls HR's operations through the gate, at the versions it was built for.
+        let mut people = ferrum_domain::packages().expect("platform packages");
+        people.extend(ferrum_app_erp::packages().expect("ERP's packages"));
+        people.extend(ferrum_app_hr::packages().expect("HR's packages"));
+        people.extend(super::packages().expect("app packages").into_iter().filter(|p| p.name() != super::payments::PACKAGE));
+        let linked = ferrum_meta::Catalog::from_packages(people).unwrap_or_else(|e| panic!("{e}"));
+        let uses: Vec<(&str, &str)> =
+            linked.package(super::hr::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
+        assert_eq!(uses, [(super::hr::FIND_EMPLOYEE, "^0.13"), (super::hr::RECORD_TRAINING, "^0.13")]);
+        assert!(super::HR_CONNECTOR_MANIFEST.contains("packages: [lms_hr]"));
         let schema = ferrum_meta::effective::build(&catalog, &["lms".to_string()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
         assert!(schema.warnings.is_empty(), "{:?}", schema.warnings);
         assert!(schema.entity("LmsCertificate").is_some_and(|e| e.print_template.is_some()), "the certificate print template ships");

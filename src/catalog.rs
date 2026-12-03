@@ -352,23 +352,7 @@ impl DocHook for PathHook {
         if name != "join" {
             return Ok(None);
         }
-        if hc.ctx.user.is_nil() || hc.ctx.email.is_empty() {
-            return Err(Error::Forbidden("sign in to join a learning path".into()));
-        }
-        let me = hc.ctx.email.to_lowercase();
-        let mut enrolled = Vec::new();
-        let mut already = Vec::new();
-        let mut skipped = Vec::new();
-        for r in rows(doc, "courses") {
-            let Some(course) = id(&r, "course") else { continue };
-            let title = s(&r, "course_title").unwrap_or_default().to_string();
-            match enrollment::try_enroll(hc.kernel, hc.ctx, hc.tx, course, &me, None).await? {
-                enrollment::Outcome::Enrolled(e) => enrolled.push(json!({"course": course, "course_title": title, "enrollment": e.get("id")})),
-                enrollment::Outcome::Already(e) => already.push(json!({"course": course, "course_title": title, "enrollment": e})),
-                enrollment::Outcome::Refused(why) => skipped.push(json!({"course": course, "course_title": title, "reason": why})),
-            }
-        }
-        Ok(Some(json!({"enrolled": enrolled, "already_enrolled": already, "skipped": skipped})))
+        crate::path::join(hc, doc).await.map(Some)
     }
 }
 

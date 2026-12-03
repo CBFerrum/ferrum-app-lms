@@ -1,0 +1,16 @@
+# Learn's connector with HR: a completed course is recorded on the employee's training record in People, through People's own
+# operation. Offered where both are installed.
+id: lms-hr
+name: Learn and People
+version: 0.1.0
+publisher: cbferrum
+summary: A completed course goes on the employee's training record, with the day and how long it counts
+categories: [education, hr]
+license: AGPL-3.0-only
+homepage: https://github.com/CBFerrum/ferrum-app-lms
+support: https://github.com/CBFerrum/ferrum-app-lms/issues
+runtime: native
+platform: ">=0.4.0, <0.5"
+requires: {lms: ">=0.14", hr: ">=0.25"}
+packages: [lms_hr]
+uninstall: ask

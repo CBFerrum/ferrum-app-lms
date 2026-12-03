@@ -92,6 +92,10 @@
       params:
         - {name: learners, type: text, label: Learners, required: true, description: "Their emails, one a line or separated by commas"}
         - {name: cohort, type: link, to: LmsCohort, label: Cohort, description: "Into this cohort of the course; none when empty"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {enrolled: {type: array}, already_enrolled: {type: array}, skipped: {type: array}}}
+        completion: "Each listed person who may be enrolled has an Active enrolment in the course (in the cohort when one is given) and is told; the others are answered with the reason they were not (at most 500 a call)"
     - name: announce
       label: Announce
       permission: write
@@ -113,6 +117,10 @@
         - {name: lesson, type: data, label: Lesson, description: "A new thread in this lesson's discussion"}
         - {name: title, type: data, label: Title, description: "A new thread's title"}
         - {name: body, type: text, label: Post, required: true}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {post: {type: object}}}
+        completion: "The post is kept in the course's discussion (a new thread, or a reply that the thread's followers are told of)"
     - name: follow
       label: Follow a Thread
       permission: read
@@ -120,6 +128,10 @@
       params:
         - {name: thread, type: data, label: Thread, required: true}
         - {name: follow, type: check, label: Follow, description: "Unticked: stop following"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {following: {type: boolean}}}
+        completion: "The caller follows the thread, or no longer does when Follow is unticked"
     - name: report_post
       label: Report a Post
       permission: read
@@ -127,6 +139,31 @@
       params:
         - {name: post, type: data, label: Post, required: true}
         - {name: reason, type: text, label: Reason, required: true}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {reported: {type: boolean}}}
+        completion: "The post is reported with the reason and the course's instructors are told"
+    - name: join_waitlist
+      label: Join a Cohort's Waitlist
+      permission: read
+      hidden: true
+      params:
+        - {name: cohort, type: data, label: Cohort, required: true, description: "The id of a full cohort of this course that keeps a waitlist"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {entry: {type: string, format: uuid}, position: {type: integer}}}
+        completion: "The caller is on the cohort's waitlist once, at the position answered; joining again keeps their place"
+        compensate_with: leave_waitlist
+    - name: leave_waitlist
+      label: Leave a Cohort's Waitlist
+      permission: read
+      hidden: true
+      params:
+        - {name: cohort, type: data, label: Cohort, required: true}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {left: {type: boolean}}}
+        completion: "The caller is no longer waiting for the cohort; left is false when they were not"
   list: {columns: [title, status, visibility, category, lesson_count], sort: title asc}
 
 - name: LmsChapter
@@ -197,16 +234,43 @@
   kind: master
   module: learn
   title_field: title
-  description: "Courses to take in order. Joining a published path enrols the learner in each of its courses they may enrol in."
+  description: "Courses to take, in order when Take in Order is ticked. Joining a published path enrols the learner in the courses they may enrol in; the rest open as they complete courses."
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: status, type: select, options: [Draft, Published, Archived], required: true, default: Draft, in_list: true, in_filter: true}
     - {name: summary, type: text, max_length: 500}
     - {name: description, type: markdown, max_length: 100000}
+    - {name: ordered, type: check, label: Take in Order, description: "Each course opens when the one before it is completed. Unticked: joining enrols in every course at once"}
     - {name: courses, type: table, of: LmsLearningPathCourse, required: true}
   actions:
-    - {name: join, label: Join Path, permission: read, condition: "doc.status == 'Published'"}
+    - name: join
+      label: Join Path
+      permission: read
+      condition: "doc.status == 'Published'"
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {progress: {type: string, format: uuid}, status: {type: string}, enrolled: {type: array}, already_enrolled: {type: array}, skipped: {type: array}, locked: {type: array}}}
+        completion: "The caller has joined the path once and is enrolled in each course of it they may enrol in now: all of them, or the first not completed when the path is in order. Joining again changes nothing and answers the same"
   list: {columns: [title, status], sort: title asc}
+
+- name: LmsPathProgress
+  label: Path Progress
+  label_plural: Path Progress
+  kind: master
+  module: learn
+  title_field: path_title
+  owner_fields: [learner]
+  unique: [[path, learner]]
+  description: "A learner who joined a learning path: Active until every course of the path is completed. Written by Learn."
+  fields:
+    - {name: path, type: link, to: LmsLearningPath, required: true, read_only: true, in_list: true, in_filter: true, on_delete: cascade}
+    - {name: path_title, type: data, fetch_from: path.title, read_only: true, in_list: true}
+    - {name: learner, type: email, required: true, read_only: true, in_list: true, in_filter: true}
+    - {name: learner_name, type: data, read_only: true, in_list: true}
+    - {name: status, type: select, options: [Active, Completed], default: Active, read_only: true, in_list: true, in_filter: true}
+    - {name: joined_at, type: datetime, read_only: true}
+    - {name: completed_at, type: datetime, read_only: true, in_list: true}
+  list: {columns: [path_title, learner_name, status, completed_at], sort: created_at desc}
 
 - name: LmsCohortInstructor
   label: Cohort Instructor
@@ -214,6 +278,21 @@
   fields:
     - {name: instructor, type: email, required: true, in_list: true}
     - {name: instructor_name, type: data, read_only: true, in_list: true}
+
+- name: LmsVenue
+  label: Venue
+  kind: master
+  module: learn
+  title_field: venue_name
+  description: "A room where live sessions are held. Two sessions cannot overlap in one venue, and a cohort that meets in it has at most its seats."
+  fields:
+    - {name: venue_name, type: data, required: true, unique: true, max_length: 140, in_list: true}
+    - {name: address, type: text, max_length: 500}
+    - {name: room, type: data, max_length: 100, in_list: true}
+    - {name: seats, type: int, default: 0, min: 0, max: 100000, in_list: true, description: "0 = not limited by the room"}
+    - {name: directions, type: text, max_length: 2000, description: "Shown to the cohort's members"}
+    - {name: active, type: check, default: true, in_list: true, in_filter: true}
+  list: {columns: [venue_name, room, seats, active], sort: venue_name asc}
 
 - name: LmsCohortSession
   label: Live Session
@@ -223,6 +302,7 @@
     - {name: starts_at, type: datetime, required: true, in_list: true}
     - {name: duration_minutes, type: int, required: true, default: 60, min: 5, max: 1440, in_list: true}
     - {name: join_url, type: url, label: Join Link, max_length: 1000, in_list: true, description: "https link of the meeting; shown to cohort members only. Empty: when the workspace has Mail, Chat and Calendar with a meeting server, the session gets a meeting of its own and members get their join link"}
+    - {name: venue, type: link, to: LmsVenue, in_list: true, description: "Where it is held, when it is in a room"}
     - {name: instructor, type: email, label: Host, description: "Hosts the meeting; the cohort's first instructor when empty"}
     - {name: lesson, type: link, to: LmsLesson, label: Lesson Credited, description: "A lesson of type Live in this cohort's course: learners who attend get it done"}
     - {name: credit_percent, type: int, label: Attendance Needed (%), default: 50, min: 0, max: 100, description: "Share of the session a learner must be in the meeting to count as attending (meeting attendance only)"}
@@ -243,6 +323,7 @@
     - {name: end_date, type: date, required: true, in_list: true}
     - {name: time_zone, type: data, max_length: 64, description: "IANA time zone of the live sessions (e.g. Europe/Berlin); the workspace's when empty"}
     - {name: capacity, type: int, default: 0, min: 0, max: 100000, in_list: true, description: "Most learners at once (withdrawn ones do not count); 0 = no limit"}
+    - {name: waitlist, type: check, label: Keep a Waitlist, description: "When the cohort is full, learners join a list and are enrolled in order as places free"}
     - {name: instructors, type: table, of: LmsCohortInstructor}
     - {name: sessions, type: table, of: LmsCohortSession, label: Live Sessions}
     - {name: description, type: markdown, max_length: 100000}
@@ -260,6 +341,10 @@
         - {name: duration_minutes, type: int, label: Length (Minutes), description: "60 when empty"}
         - {name: title, type: data, label: Title, description: "Live session when empty; numbered when there are several"}
         - {name: join_url, type: data, label: Join Link, description: "An https:// link to the meeting"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {time_zone: {type: string}, scheduled: {type: array}}}
+        completion: "The cohort holds the series of live sessions at the same wall-clock time in its time zone, each with the link given"
     - name: mark_attendance
       label: Mark Attendance
       permission: write
@@ -268,12 +353,42 @@
         - {name: learner, type: data, label: Learner, required: true, description: "The learner's email"}
         - {name: attended, type: check, label: Attended, description: "Yes when not given"}
         - {name: minutes, type: int, label: Minutes, description: "How long they were there, when known"}
+      contract:
+        effect: transactional_action
+        returns: {type: object}
+        completion: "The learner's attendance at the session is recorded as marked by the instructor, and the lesson the session credits is done for them when they attended"
     - name: session_attendance
       label: Session Attendance
       permission: write
       params:
         - {name: session, type: data, label: Session, required: true, description: "The id of the live session"}
+      read_only: true
+      contract:
+        effect: query
+        returns: {type: object, properties: {session: {type: string, format: uuid}, learners: {type: array}}}
+        completion: "The learners recorded for the session so far, with whether they attended, for how long and from where the record came; nothing changes"
   list: {columns: [title, course, start_date, end_date, capacity], sort: start_date desc}
+
+- name: LmsWaitlistEntry
+  label: Waitlist Entry
+  label_plural: Waitlist Entries
+  kind: master
+  module: learn
+  title_field: learner_name
+  owner_fields: [learner]
+  unique: [[cohort, learner]]
+  description: "A learner waiting for a place in a full cohort. Written by the course's Join Waitlist and Leave Waitlist actions and by Learn when a place frees."
+  fields:
+    - {name: cohort, type: link, to: LmsCohort, required: true, read_only: true, in_list: true, in_filter: true, on_delete: cascade}
+    - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
+    - {name: learner, type: email, required: true, read_only: true, in_list: true, in_filter: true}
+    - {name: learner_name, type: data, read_only: true, in_list: true}
+    - {name: status, type: select, options: [Waiting, Enrolled, Left], default: Waiting, read_only: true, in_list: true, in_filter: true}
+    - {name: joined_at, type: datetime, read_only: true, in_list: true, description: "Their place in line: earlier first"}
+    - {name: settled_at, type: datetime, read_only: true}
+    - {name: enrollment, type: link, to: LmsEnrollment, read_only: true, on_delete: set_null}
+    - {name: note, type: data, max_length: 300, read_only: true, description: "Why Learn took them off the list, when it did"}
+  list: {columns: [learner_name, cohort, status, joined_at], sort: joined_at asc}
 
 - name: LmsLtiTool
   label: LTI Tool

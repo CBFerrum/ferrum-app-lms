@@ -36,14 +36,14 @@
     - {label: Progress, fields: [progress_percent, completed_lessons, total_lessons, last_lesson, last_activity_at, completed_at, certificate]}
     - {label: History, collapsible: true, fields: [enrolled_at, enrolled_on, enrolled_by, due_reminder_at, overdue_reminder_at]}
   actions:
-    - {name: complete_lesson, label: Mark Lesson Complete, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true}
-    - {name: open_lesson, label: Open Lesson, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true}
-    - {name: start_quiz, label: Start Quiz, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true}
-    - {name: scorm_commit, label: Save SCORM Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true}
-    - {name: video_progress, label: Save Video Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true}
-    - {name: outline, label: Course Outline, permission: read, hidden: true}
-    - {name: withdraw, label: Withdraw, permission: read, condition: "doc.status == 'Active'", confirm: "Leave this course? Your progress is kept if you enrol again."}
-    - {name: reactivate, label: Enrol Again, permission: read, condition: "doc.status == 'Withdrawn'"}
+    - {name: complete_lesson, label: Mark Lesson Complete, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: lesson, type: data, label: Lesson, required: true, description: "The id of the lesson"}], contract: {effect: transactional_action, returns: {type: object}, completion: "The lesson is recorded as done for the learner (once), their progress is worked out again and, when every required lesson is done, the enrolment completes with its certificate"}}
+    - {name: open_lesson, label: Open Lesson, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: lesson, type: data, label: Lesson, required: true, description: "The id of the lesson"}], contract: {effect: transactional_action, returns: {type: object}, completion: "The lesson is the enrolment's resume point and what the learner may read of it is answered"}}
+    - {name: start_quiz, label: Start Quiz, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, params: [{name: quiz, type: data, label: Quiz, required: true, description: "The id of the quiz"}], contract: {effect: transactional_action, returns: {type: object, properties: {attempt: {type: object}, resumed: {type: boolean}}}, completion: "The learner has an attempt of the quiz in progress, a new one or the one they left, within the quiz's attempt limit"}}
+    - {name: scorm_commit, label: Save SCORM Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "What the SCORM package recorded is kept for the learner's lesson and, when it reports completion, the lesson is done"}}
+    - {name: video_progress, label: Save Video Progress, permission: read, condition: "doc.status != 'Withdrawn'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "The seconds watched are kept for the learner's uploaded video and, at the lesson's share, the lesson is done"}}
+    - {name: outline, label: Course Outline, permission: read, hidden: true, read_only: true, contract: {effect: query, returns: {type: object}, completion: "The course's chapters and lessons with this learner's progress; nothing changes"}}
+    - {name: withdraw, label: Withdraw, permission: read, condition: "doc.status == 'Active'", confirm: "Leave this course? Your progress is kept if you enrol again.", contract: {effect: transactional_action, returns: {type: object, properties: {enrollment: {type: object}}}, completion: "The enrolment is Withdrawn and its place in a cohort is free; progress is kept if the learner enrols again"}}
+    - {name: reactivate, label: Enrol Again, permission: read, condition: "doc.status == 'Withdrawn'", contract: {effect: transactional_action, returns: {type: object, properties: {enrollment: {type: object}}}, completion: "The enrolment is Active again if the course takes enrolments now and the learner meets its rules; the cohort's place is taken if there is one"}}
   list: {columns: [number, learner_name, course, status, due_date, progress_percent], sort: created_at desc}
 
 - name: LmsLessonProgress
@@ -145,9 +145,9 @@
     - {label: Result, fields: [score, max_score, percentage, passing_percentage, passed]}
     - {label: Answers, fields: [answers]}
   actions:
-    - {name: save_answers, label: Save Answers, permission: read, condition: "doc.status == 'In Progress'", hidden: true}
-    - {name: submit_answers, label: Submit, permission: read, condition: "doc.status == 'In Progress'", hidden: true}
-    - {name: review, label: Review Answers, permission: write}
+    - {name: save_answers, label: Save Answers, permission: read, condition: "doc.status == 'In Progress'", hidden: true, contract: {effect: transactional_action, returns: {type: object, properties: {attempt: {type: object}}}, completion: "The answers given so far are kept in the attempt while time remains"}}
+    - {name: submit_answers, label: Submit, permission: read, condition: "doc.status == 'In Progress'", hidden: true, contract: {effect: transactional_action, returns: {type: object}, completion: "The attempt is closed and its answers are marked; what a person must grade waits for them"}}
+    - {name: review, label: Review Answers, permission: write, read_only: true, contract: {effect: query, returns: {type: object}, completion: "Each answer of the attempt as its grader reads it, with the key and the rubric; nothing changes"}}
     - name: grade_answers
       label: Grade Answers
       permission: write
@@ -170,13 +170,17 @@
   title_field: assignment_title
   owner_fields: [learner]
   numbering: {template: "SUB-{YYYY}-{seq:6}"}
-  unique: [[assignment, enrollment, submission_no]]
+  # A copy of a group's result (`copied_from`) is one per member: rows with no `copied_from` are distinct to PostgreSQL, so
+  # existing submissions are unaffected by the second key.
+  unique: [[assignment, enrollment, submission_no], [copied_from, enrollment]]
   description: "A learner's work for an assignment. The learner may edit it until it is graded; instructors grade it with the grade action."
   fields:
     - {name: assignment, type: link, to: LmsAssignment, required: true, in_list: true, in_filter: true}
     - {name: assignment_title, type: data, fetch_from: assignment.title, read_only: true}
     - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
     - {name: enrollment, type: link, to: LmsEnrollment, read_only: true, in_filter: true, on_delete: cascade}
+    - {name: group, type: link, to: LmsAssignmentGroup, read_only: true, in_filter: true, on_delete: set_null, description: "The group this work was handed in for"}
+    - {name: copied_from, type: link, to: LmsAssignmentSubmission, read_only: true, on_delete: cascade, description: "The group's submission this member's result was copied from"}
     - {name: learner, type: email, read_only: true, in_list: true, in_filter: true}
     - {name: learner_name, type: data, read_only: true, in_list: true}
     - {name: submission_no, type: int, read_only: true}
@@ -209,8 +213,44 @@
       contract:
         effect: transactional_action
         returns: {type: object, properties: {submission: {type: object}}}
-        completion: "The submission is Graded with its score (from the rubric's levels when the assignment has one) or sent back as Needs Revision; a passing grade completes the assignment's lesson; the learner is told"
+        completion: "The submission is Graded with its score (from the rubric's levels when the assignment has one) or sent back as Needs Revision; a passing grade completes the assignment's lesson; the learner is told, and for group work every member of the group gets the same result"
   list: {columns: [number, assignment_title, learner_name, status, score, passed], sort: created_at desc}
+
+- name: LmsPeerReview
+  label: Peer Review
+  kind: master
+  module: learn
+  title_field: assignment_title
+  owner_fields: [reviewer]
+  unique: [[submission, reviewer]]
+  description: "A learner's review of another learner's submission: assigned by the assignment's Assign Peer Reviews action, done once with the Review action."
+  fields:
+    - {name: submission, type: link, to: LmsAssignmentSubmission, required: true, read_only: true, in_filter: true, on_delete: cascade}
+    - {name: assignment, type: link, to: LmsAssignment, read_only: true, in_list: true, in_filter: true}
+    - {name: assignment_title, type: data, fetch_from: assignment.title, read_only: true, in_list: true}
+    - {name: course, type: link, to: LmsCourse, read_only: true, in_filter: true}
+    - {name: reviewer, type: email, required: true, read_only: true, in_list: true, in_filter: true}
+    - {name: reviewer_name, type: data, read_only: true, in_list: true}
+    - {name: status, type: select, options: [Assigned, Done], default: Assigned, read_only: true, in_list: true, in_filter: true}
+    - {name: score, type: decimal, precision: 2, read_only: true, in_list: true}
+    - {name: rubric_result, type: json, read_only: true, label: Rubric}
+    - {name: comment, type: markdown, max_length: 20000, read_only: true}
+    - {name: assigned_at, type: datetime, read_only: true}
+    - {name: done_at, type: datetime, read_only: true, in_list: true}
+  actions:
+    - name: review
+      label: Review
+      permission: read
+      condition: "doc.status == 'Assigned'"
+      params:
+        - {name: comment, type: text, label: Comment, required: true}
+        - {name: score, type: data, label: Score, description: "Out of the assignment's maximum; not with a rubric"}
+        - {name: rubric, type: text, label: Rubric, description: "With a rubric: the level of each criterion, as {\"criterion\": \"level\"}"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {status: {type: string}, score: {type: string}}}
+        completion: "The review is Done with the reviewer's comment and score; it cannot be changed afterwards"
+  list: {columns: [assignment_title, reviewer_name, status, score, done_at], sort: created_at desc}
 
 - name: LmsCertificate
   label: Certificate
@@ -246,4 +286,8 @@
       confirm: "Revoke this certificate? Verification will show it as revoked."
       params:
         - {name: reason, type: text, label: Reason, required: true, description: "Verification shows the certificate as revoked"}
+      contract:
+        effect: transactional_action
+        returns: {type: object, properties: {certificate: {type: object}}}
+        completion: "The certificate is Revoked with the reason and verification shows it so"
   list: {columns: [number, learner_name, course_title, issued_on, expires_on, status], sort: issued_on desc}

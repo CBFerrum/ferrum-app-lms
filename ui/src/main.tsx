@@ -80,6 +80,8 @@ const appRoutes = [
     children: [
       { index: true, lazy: screen(() => import("./Home"), "Home") },
       { path: "catalog", lazy: screen(() => import("./Catalog"), "Catalog") },
+      { path: "reviews/:id", lazy: screen(() => import("./Review"), "ReviewRoute") },
+      { path: "path/:id", lazy: screen(() => import("./Path"), "PathRoute") },
       { path: "course/:ref", lazy: screen(() => import("./Course"), "CourseRoute") },
       { path: "course/:slug/grades", lazy: screen(() => import("./Grades"), "MyGradesRoute") },
       { path: "course/:slug/discussion", lazy: screen(() => import("./Discussion"), "DiscussionRoute") },

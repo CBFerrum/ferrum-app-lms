@@ -17,15 +17,19 @@ import { DueMarks } from "./Due";
 import { LivePanel } from "./Live";
 import { previewText } from "./Record";
 import { Home } from "./Home";
+import { PathRoute } from "./Path";
+import { ReviewsToDo, ReviewView } from "./Review";
+import { PeerReviewsOfWork } from "./Assignment";
+import { SessionWhere } from "./parts";
 import { PlayerRoute } from "./Player";
 import { PublicCatalog, PublicCertificate, PublicCourse, PublicLesson } from "./Public";
 import { docKey, type LessonDoc, LessonEditor } from "./LessonEditor";
 import { Intro, Result, Sitting } from "./QuizPlayer";
 import { MyGradesRoute, NotEnrolled } from "./Grades";
-import { Grading } from "./Grading";
+import { AssignTools, Grading, GroupLine, PeerReviewsPanel } from "./Grading";
 import { DiscussionRoute, LessonThreads, OutsideCourse, Reported, ThreadRoute } from "./Discussion";
 import { Teaching } from "./Teaching";
-import type { ReviewedAttempt, WaitingAttempt, Post, ThreadList, ThreadPage, GradeBook, LiveSession, EnrolmentDue, Attempt, AttemptAnswer, AssignmentState, CoursePage, Dashboard, LessonView, OutlineChapter, QuizState, Roster } from "./types";
+import type { PathPage, ReviewPage, ReviewedAttempt, WaitingAttempt, Post, ThreadList, ThreadPage, GradeBook, LiveSession, EnrolmentDue, Attempt, AttemptAnswer, AssignmentState, CoursePage, Dashboard, LessonView, OutlineChapter, QuizState, Roster } from "./types";
 
 const draw = (path: string, route: string, element: React.ReactElement, fill: (qc: QueryClient) => void) => {
   const qc = new QueryClient();
@@ -882,5 +886,171 @@ describe("announcements", () => {
 
   it("a_course_page_shows_none_to_a_visitor", () => {
     expect(page(course({ my_enrollment: undefined }))).not.toContain("Lab moved");
+  });
+});
+
+describe("learning paths", () => {
+  const page = (over: Partial<PathPage> = {}): PathPage => ({
+    path: { id: "p1", title: "Rustacean", summary: "From basics to advanced", description: "Take these in order.", ordered: true },
+    progress: { id: "g1", status: "Active", completed_at: null },
+    courses: [
+      { course: "c1", slug: "basics", title: "Rust Basics", state: "Completed", reason: null },
+      { course: "c2", slug: "advanced", title: "Advanced Rust", state: "Locked", reason: "complete Rust Basics first" },
+    ],
+    ...over,
+  });
+  const show = (p: PathPage) => draw("/path/p1", "/path/:id", <PathRoute />, (qc) => qc.setQueryData(keys.path("p1"), p));
+
+  it("a_path_page_shows_each_course_and_why_one_is_locked", () => {
+    const html = show(page());
+    expect(html).toContain("Rustacean");
+    expect(html).toContain("Completed");
+    expect(html).toContain("Locked");
+    expect(html).toContain("complete Rust Basics first");
+    expect(html).toContain('href="/course/basics"');
+    expect(html).toContain("You are on this path");
+    expect(html).not.toContain("Join path");
+  });
+
+  it("a_path_not_joined_offers_to_join_and_a_completed_one_says_so", () => {
+    expect(show(page({ progress: null }))).toContain("Join path");
+    expect(show(page({ progress: { id: "g1", status: "Completed", completed_at: "2026-11-02T10:00:00.000Z" } }))).toContain("Path completed");
+  });
+});
+
+describe("cohort waitlists and venues", () => {
+  const cohort = (over: Partial<CoursePage["cohorts"][number]> = {}): CoursePage["cohorts"][number] => ({ id: "k1", title: "Spring", start_date: "2026-11-01", end_date: "2027-02-01", places: { capacity: 1, taken: 1, free: 0 }, waitlist: true, waiting: 2, my_waitlist: null, ...over });
+  const show = (cohorts: CoursePage["cohorts"]) => draw("/course/intro-to-rust", "/course/:ref", <CourseRoute />, (qc) => qc.setQueryData(keys.course("intro-to-rust"), { ...course(), can_enroll: true, my_enrollment: undefined, cohorts }));
+
+  it("a_full_cohort_with_a_waitlist_offers_to_join", () => {
+    const html = show([cohort()]);
+    expect(html).toContain("Full: 2 waiting");
+    expect(html).not.toContain("disabled");
+  });
+
+  it("a_full_cohort_without_a_waitlist_stays_closed", () => {
+    const html = show([cohort({ waitlist: false })]);
+    expect(html).toContain("Full");
+    expect(html).toContain("disabled");
+  });
+
+  it("someone_waiting_sees_their_place", () => {
+    const html = show([cohort({ my_waitlist: { entry: "w1", position: 2 } })]);
+    expect(html).toContain("You are number 2 on the waitlist for Spring");
+    expect(html).toContain("Leave the waitlist");
+  });
+});
+
+describe("venues", () => {
+  it("a_session_in_a_room_says_where", () => {
+    const html = render(<SessionWhere venue={{ name: "Main Hall", room: "A1", address: "1 High Street", directions: "Second door on the left" }} />);
+    expect(html).toContain("Main Hall, A1");
+    expect(html).toContain("1 High Street");
+    expect(html).toContain("Directions");
+    expect(html).toContain("Second door on the left");
+    expect(render(<SessionWhere venue={null} />)).toBe("");
+  });
+});
+
+describe("peer review", () => {
+  const rubric = { title: "Essay", criteria: [{ criterion: "Argument" }], levels: [{ criterion: "Argument", level: "Strong", points: "6" }, { criterion: "Argument", level: "Weak", points: "2" }], max_points: "6" };
+  const page = (over: Partial<ReviewPage> = {}): ReviewPage => ({
+    review: { id: "r1", status: "Assigned", score: null, comment: null, rubric_result: null },
+    assignment: { title: "Essay", instructions: "Write about **borrowing**.", max_score: "100", rubric: null },
+    work: { answer: "Borrowing lends a value.", file: "/api/app/lms/reviews/r1/file", author_name: null },
+    ...over,
+  });
+  const show = (p: ReviewPage) => draw("/reviews/r1", "/reviews/:id", <ReviewView id="r1" />, (qc) => qc.setQueryData(keys.review("r1"), p));
+
+  it("my_learning_lists_reviews_to_do", () => {
+    const html = draw("/", "/", <ReviewsToDo />, (qc) => qc.setQueryData(keys.reviews, [
+      { id: "r1", status: "Assigned", done_at: null, course: { slug: "w", title: "Writing" }, assignment: { id: "a", title: "Essay" } },
+      { id: "r2", status: "Done", done_at: "2026-11-02T10:00:00.000Z", course: { slug: "w", title: "Writing" }, assignment: { id: "b", title: "Report" } },
+    ]));
+    expect(html).toContain("Reviews to do");
+    expect(html).toContain('href="/reviews/r1"');
+    expect(html).not.toContain("Report");
+  });
+
+  it("my_learning_draws_no_section_without_any", () => {
+    expect(draw("/", "/", <ReviewsToDo />, (qc) => qc.setQueryData(keys.reviews, []))).toBe("");
+  });
+
+  it("a_review_page_shows_the_work_and_asks_for_a_comment", () => {
+    const html = show(page());
+    expect(html).toContain("Borrowing lends a value.");
+    expect(html).toContain("Open the file");
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).toContain("Your review");
+    expect(html).toContain("Score out of 100");
+    expect(html).toContain("Send review");
+  });
+
+  it("the_review_page_offers_the_rubric_when_the_assignment_has_one", () => {
+    const html = show(page({ assignment: { title: "Essay", instructions: null, max_score: "100", rubric } }));
+    expect(html).toContain('role="radiogroup"');
+    expect(html).toContain("Strong");
+    expect(html).not.toContain("Score out of");
+  });
+
+  it("an_anonymous_review_names_nobody", () => {
+    expect(show(page())).toContain("Anonymous");
+    expect(show(page({ work: { answer: "x", file: null, author_name: "Asha Rao" } }))).toContain("Asha Rao");
+  });
+
+  it("a_done_review_is_read_only", () => {
+    const html = show(page({ review: { id: "r1", status: "Done", score: "80", comment: "Clear argument.", rubric_result: null } }));
+    expect(html).toContain("Clear argument.");
+    expect(html).toContain("Sent");
+    expect(html).not.toContain("<textarea");
+  });
+
+  it("an_author_sees_how_many_reviews_are_in_and_reads_them_after_the_grade", () => {
+    const s = { id: "s1", number: null, submission_no: 1, status: "Graded" as const, score: "80", passed: true, submitted_at: null, late: false, feedback: null, peer_reviews: { asked: 2, done: 1, shown: [{ score: "70", comment: "Needs examples.", rubric_result: null, reviewer_name: null }] } };
+    const html = render(<PeerReviewsOfWork s={s} />);
+    expect(html).toContain("1 of 2 peer reviews in");
+    expect(html).toContain("A classmate");
+    expect(html).toContain("Needs examples.");
+    expect(render(<PeerReviewsOfWork s={{ ...s, peer_reviews: { asked: 0, done: 0, shown: [] } }} />)).toBe("");
+  });
+});
+
+describe("group work", () => {
+  const state = (over: Partial<AssignmentState> = {}): AssignmentState => ({
+    id: "a1", title: "Project", instructions: null, submission_type: "Text", max_score: "100", passing_score: "50", due_date: null, overdue: false, accept_late: true,
+    allow_resubmission: true, max_submissions: 0, passed: false, can_submit: false, reason: "your group's work is waiting to be graded: Ben handed it in", submissions: [],
+    group: { id: "g1", name: "Alpha", members: ["Asha Rao", "Ben Lee"], waiting_by: "Ben Lee" }, ...over,
+  });
+  it("a_member_sees_their_group_and_who_handed_in", () => {
+    const html = render(<AssignmentPanel state={state()} lessonId="l1" onProgress={() => {}} />);
+    expect(html).toContain("Group work: Alpha");
+    expect(html).toContain("Asha Rao, Ben Lee");
+    expect(html).toContain("Ben Lee handed in for your group");
+    expect(html).not.toContain("<textarea");
+  });
+  it("a_copied_result_is_marked", () => {
+    const s = { id: "s2", number: null, submission_no: 1, status: "Graded" as const, score: "80", passed: true, submitted_at: null, late: false, feedback: null, copied: true };
+    const html = render(<AssignmentPanel state={state({ submissions: [s], group: { id: "g1", name: "Alpha", members: ["Asha Rao"], waiting_by: null }, passed: true })} lessonId="l1" onProgress={() => {}} />);
+    expect(html).toContain("Your group&#x27;s result");
+  });
+});
+
+describe("the grader's side", () => {
+  it("an_instructor_sees_reviews_with_names_and_can_assign", () => {
+    const html = draw("/", "/", <PeerReviewsPanel submission="s1" />, (qc) => qc.setQueryData(["lms", "peer-reviews", "s1"], [{ id: "p1", reviewer_name: "Ben Lee", status: "Done", score: "70", comment: "Needs examples.", rubric_result: null, done_at: null }]));
+    expect(html).toContain("Peer reviews (1)");
+    expect(html).toContain("Ben Lee");
+    expect(html).toContain("Needs examples.");
+    const tools = draw("/", "/", <AssignTools course="c1" />, (qc) => qc.setQueryData(["lms", "assignment-tools", "c1"], [{ id: "a1", title: "Essay", peer_reviews: 2, group_work: false }, { id: "a2", title: "Plain", peer_reviews: 0, group_work: false }]));
+    expect(tools).toContain("Assign peer reviews: Essay");
+    expect(tools).not.toContain("Plain");
+  });
+
+  it("the_grader_sees_the_group", () => {
+    const html = draw("/", "/", <GroupLine group="g1" />, (qc) => qc.setQueryData(["lms", "group", "g1"], { group_name: "Alpha", members: [{ learner_name: "Asha Rao", learner: "asha@x.test" }, { learner_name: null, learner: "ben@x.test" }] }));
+    expect(html).toContain("Group work: Alpha");
+    expect(html).toContain("Asha Rao, ben@x.test");
+    const tools = draw("/", "/", <AssignTools course="c2" />, (qc) => qc.setQueryData(["lms", "assignment-tools", "c2"], [{ id: "a3", title: "Project", peer_reviews: 0, group_work: true }]));
+    expect(tools).toContain("/e/LmsAssignmentGroup");
   });
 });

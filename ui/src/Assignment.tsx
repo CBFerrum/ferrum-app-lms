@@ -141,6 +141,25 @@ function Form({ state, editing, onDone, onCancel }: { state: AssignmentState; ed
   );
 }
 
+/** How many peer reviews of this work are in and, once it is graded, what they say (the server leaves names out when reviews are anonymous). */
+export function PeerReviewsOfWork({ s }: { s: SubmissionRow }) {
+  const p = s.peer_reviews;
+  if (!p || p.asked < 1) return null;
+  return (
+    <div className="lms-feedback">
+      <p>{t("{done} of {asked} peer reviews in", { done: p.done, asked: p.asked })}</p>
+      {p.shown.map((r, i) => (
+        <div key={i}>
+          <strong>{r.reviewer_name ? isolate(r.reviewer_name) : t("A classmate")}</strong>
+          {r.score !== null && <span className="faint"> · {t("Score: {score}", { score: Number(r.score) })}</span>}
+          {r.rubric_result && <RubricTable result={r.rubric_result} />}
+          {r.comment && <Md source={r.comment} />}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Standing({ s, state }: { s: SubmissionRow; state: AssignmentState }) {
   const when = s.submitted_at ? formatDateTime(s.submitted_at) : "";
   const score = t("{value} of {value2}", { value: Number(s.score ?? 0), value2: Number(state.max_score) });
@@ -161,6 +180,7 @@ function Standing({ s, state }: { s: SubmissionRow; state: AssignmentState }) {
     );
   return (
     <Alert tone={s.passed ? "success" : "warning"}>
+      {s.copied && <p className="faint">{t("Your group's result")}</p>}
       <strong>{s.passed ? t("Passed: {score}", { score }) : t("Not passed: {score}, the pass mark is {value}", { score, value: Number(state.passing_score) })}</strong>
       {feedback}
       {s.rubric && <RubricTable result={s.rubric} />}
@@ -225,7 +245,14 @@ export function AssignmentPanel({ state, lessonId, onProgress }: { state: Assign
           </div>
         )}
       </dl>
+      {state.group && (
+        <p className="lms-group-line">
+          <strong>{t("Group work: {name}", { name: state.group.name })}</strong> <span className="faint">{isolate(state.group.members.join(", "))}</span>
+        </p>
+      )}
+      {state.group?.waiting_by && <Alert tone="info">{t("{name} handed in for your group", { name: state.group.waiting_by })}</Alert>}
       {latest && <Standing s={latest} state={state} />}
+      {latest && <PeerReviewsOfWork s={latest} />}
       {pending && !changing && (
         <div className="row">
           <Button onClick={() => setChanging(true)}>{t("Change my work")}</Button>

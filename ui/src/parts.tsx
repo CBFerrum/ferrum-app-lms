@@ -9,7 +9,7 @@ import { courseFacts, hue, monogram, priceText } from "./format";
 import { Glyph } from "./Glyph";
 import { percent, percentLabel } from "./outline";
 import { safeImage } from "./markdown";
-import type { Card, Level } from "./types";
+import type { Card, Level, Venue } from "./types";
 import { t, isolate } from "@ferrum/client";
 
 /** Whether the person teaches here: instructors, LMS managers and administrators. */
@@ -149,5 +149,22 @@ export function Sheet({ open, onClose, title, children }: { open: boolean; onClo
         </div>
       )}
     </dialog>
+  );
+}
+
+/** Where a session is held: the venue, its room and address, and its directions when asked for. Nothing for an online session. */
+export function SessionWhere({ venue }: { venue: Venue | null | undefined }) {
+  if (!venue) return null;
+  const place = [venue.name, venue.room].filter(Boolean).join(", ");
+  return (
+    <span className="lms-where">
+      <span className="faint">{isolate([place, venue.address].filter(Boolean).join(" · "))}</span>
+      {venue.directions && (
+        <details>
+          <summary>{t("Directions")}</summary>
+          <p className="faint">{isolate(venue.directions)}</p>
+        </details>
+      )}
+    </span>
   );
 }

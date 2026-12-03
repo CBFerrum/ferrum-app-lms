@@ -9,6 +9,7 @@ import { duration } from "./format";
 import { Glyph } from "./Glyph";
 import { outcome, phase, type SessionPhase } from "./session";
 import { paths } from "./lesson";
+import { SessionWhere } from "./parts";
 import type { LiveSession } from "./types";
 
 const WHEN: Intl.DateTimeFormatOptions = { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" };
@@ -41,6 +42,7 @@ function Session({ s, learning, now }: { s: LiveSession; learning: boolean; now:
       <div className="lms-line-main">
         <strong>{isolate(s.title)}</strong>
         <span className="faint">{isolate([formatMoment(s.starts_at, WHEN), duration(s.duration_minutes)].filter(Boolean).join(" · "))}</span>
+        <SessionWhere venue={s.venue} />
       </div>
       <Badge tone={PHASE_TONE[p]}>{PHASE_TEXT[p]()}</Badge>
       {learning && joinable && (

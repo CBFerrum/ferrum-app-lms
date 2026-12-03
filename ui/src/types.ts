@@ -52,6 +52,19 @@ export interface CohortInfo {
   start_date: string;
   end_date: string;
   places: Places;
+  /** The cohort keeps a waitlist: a full one can be joined. */
+  waitlist?: boolean;
+  waiting?: number;
+  /** The reader's own place on the list. */
+  my_waitlist?: { entry: string; position: number } | null;
+}
+
+/** Where a live session is held. */
+export interface Venue {
+  name: string;
+  room: string | null;
+  address: string | null;
+  directions: string | null;
 }
 
 export interface Session {
@@ -65,6 +78,7 @@ export interface Session {
   cohort: string;
   cohort_title: string;
   course_title: string;
+  venue?: Venue | null;
 }
 
 /** A course in a catalog. */
@@ -142,6 +156,21 @@ export interface Path {
   courses: number;
 }
 
+/** A course on a path page: the server's state and, for a locked one, why. */
+export interface PathCourse {
+  course: string;
+  slug: string | null;
+  title: string;
+  state: "Completed" | "In progress" | "Open" | "Locked";
+  reason: string | null;
+}
+
+export interface PathPage {
+  path: { id: string; title: string; summary: string | null; description: string | null; ordered: boolean };
+  progress: { id: string; status: "Active" | "Completed"; completed_at: string | null } | null;
+  courses: PathCourse[];
+}
+
 export interface CatalogPage {
   courses: Card[];
   next_cursor: string | null;
@@ -191,7 +220,22 @@ export interface SubmissionRow {
   feedback: string | null;
   /** The filled rubric of a graded submission (the server names it `rubric`: src/assignment.rs:400). */
   rubric?: RubricResult | null;
+  /** Peer reviews of this work (none when the assignment asks for none). */
+  peer_reviews?: PeerReviews | null;
+  /** A member's copy of their group's result. */
+  copied?: boolean;
 }
+
+/** A review given to the reader (`reviews`). */
+export interface ReviewRow { id: string; status: "Assigned" | "Done"; done_at: string | null; course: { slug: string; title: string }; assignment: { id: string; title: string } }
+export interface ReviewPage {
+  review: { id: string; status: "Assigned" | "Done"; score: string | null; comment: string | null; rubric_result: RubricResult | null };
+  assignment: { title: string; instructions: string | null; max_score: string; rubric: RubricDef | null };
+  work: { answer: string | null; file: string | null; author_name: string | null };
+}
+export interface PeerReviews { asked: number; done: number; shown: { score: string | null; comment: string | null; rubric_result: RubricResult | null; reviewer_name: string | null }[] }
+/** The reader's group for a group assignment. */
+export interface WorkGroup { id: string; name: string; members: string[]; waiting_by: string | null }
 
 export interface AssignmentState {
   id: string;
@@ -209,6 +253,7 @@ export interface AssignmentState {
   can_submit: boolean;
   reason: string | null;
   submissions: SubmissionRow[];
+  group?: WorkGroup | null;
 }
 
 /** What Learn's player needs to run a SCORM lesson (none until its package is in). */
@@ -273,6 +318,7 @@ export interface LiveSession {
   /** Null until the session has been read or marked. */
   attended: boolean | null;
   minutes: number | null;
+  venue?: Venue | null;
 }
 
 /** What `session_attendance` answers: the learners recorded so far. */

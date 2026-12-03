@@ -14,7 +14,8 @@ import { DueMarks, useDues } from "./Due";
 import { dueLabel, duration, sessionStart } from "./format";
 import { Glyph, LESSON_LABEL } from "./Glyph";
 import { paths } from "./lesson";
-import { Cover, LearnTabs, ProgressLine } from "./parts";
+import { Cover, LearnTabs, ProgressLine, SessionWhere } from "./parts";
+import { ReviewsToDo } from "./Review";
 import type { DueAssignment, EnrolmentDue, MyCourse } from "./types";
 
 const DUE_TONE: Record<DueAssignment["status"], "neutral" | "blue" | "amber" | "red"> = {
@@ -149,6 +150,7 @@ export function Home() {
       ) : (
         <>
           {hero && <Hero c={hero} />}
+          <ReviewsToDo />
           {data.courses.length > 0 && (
             <section aria-label={t("Your courses")}>
               <h2 className="lms-group">{t("Your courses")}</h2>
@@ -191,6 +193,7 @@ export function Home() {
                         <span className="faint">
                           {isolate(sessionStart(s.starts_at, s.time_zone))} · {isolate(s.course_title)}
                         </span>
+                        <SessionWhere venue={s.venue} />
                       </div>
                       {s.join_url ? (
                         <a className="btn btn-default btn-sm" href={s.join_url} target="_blank" rel="noopener noreferrer">
@@ -212,7 +215,9 @@ export function Home() {
                 {data.learning_paths.map((p) => (
                   <li key={p.id} className="lms-line">
                     <div className="lms-line-main">
-                      <strong>{isolate(p.title)}</strong>
+                      <Link to={paths.path(p.id)}>
+                        <strong>{isolate(p.title)}</strong>
+                      </Link>
                       <span className="faint">
                         {t("{completed} of {value} completed", { completed: p.completed, value: (p.courses === 1 ? t("1 course") : t("{n} courses", { n: p.courses })) })}
                       </span>

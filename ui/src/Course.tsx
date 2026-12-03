@@ -9,7 +9,7 @@ import { Link, Navigate, useNavigate, useParams } from "react-router";
 import { api, docPath, errorMessage, formatDate, t as tr, isolate } from "@ferrum/client";
 import { Alert, Badge, Button, confirmDialog, PageLoading, toast, useShellTitle } from "@ferrum/kit";
 import { Failed } from "./states";
-import { buy, enrol, getCourse, keys, reactivate, withdraw } from "./api";
+import { buy, enrol, getCourse, joinWaitlist, keys, leaveWaitlist, reactivate, withdraw } from "./api";
 import { CertificateActions } from "./Certificate";
 import { DueMarks, useDues } from "./Due";
 import { Announcements } from "./Announcements";
@@ -18,7 +18,7 @@ import { priceText, sessionStart } from "./format";
 import { Glyph } from "./Glyph";
 import { paths } from "./lesson";
 import { progressText, totals } from "./outline";
-import { ProgressLine } from "./parts";
+import { ProgressLine, SessionWhere } from "./parts";
 import { paramsFor } from "./filters";
 import type { CohortInfo, CoursePage, Sale } from "./types";
 
@@ -37,7 +37,7 @@ export function CourseRoute() {
   return ID.test(ref) ? <ById id={ref} /> : <CourseView key={ref} slug={ref} />;
 }
 
-const placesText = (c: CohortInfo) => (c.places.free === null ? tr("No limit on places") : c.places.free === 0 ? tr("Full") : tr("{value} left", { value: (c.places.free === 1 ? tr("1 place") : tr("{n} places", { n: c.places.free })) }));
+const placesText = (c: CohortInfo) => (c.places.free === null ? tr("No limit on places") : c.places.free === 0 ? (c.waitlist ? tr("Full: {waiting} waiting", { waiting: c.waiting ?? 0 }) : tr("Full")) : tr("{value} left", { value: (c.places.free === 1 ? tr("1 place") : tr("{n} places", { n: c.places.free })) }));
 
 function CohortChoice({ cohorts, value, onChange }: { cohorts: CohortInfo[]; value: string | null; onChange: (id: string | null) => void }) {
   if (!cohorts.length) return null;
@@ -53,7 +53,7 @@ function CohortChoice({ cohorts, value, onChange }: { cohorts: CohortInfo[]; val
       </label>
       {cohorts.map((c) => (
         <label key={c.id} className="lms-option" data-chosen={value === c.id || undefined}>
-          <input type="radio" name="cohort" disabled={c.places.free === 0} checked={value === c.id} onChange={() => onChange(c.id)} />
+          <input type="radio" name="cohort" disabled={c.places.free === 0 && !c.waitlist} checked={value === c.id} onChange={() => onChange(c.id)} />
           <span>
             <strong>{isolate(c.title)}</strong>
             <span className="faint lms-option-sub">
@@ -153,6 +153,20 @@ function Box({ c, slug }: { c: CoursePage; slug: string }) {
     },
     onError: (e) => setProblem(errorMessage(e)),
   });
+  // A full cohort that keeps a waitlist is joined by its list; the reader's own place on one is shown and can be given up.
+  const chosen = c.cohorts.find((x) => x.id === cohort);
+  const waitingFor = chosen && chosen.places.free === 0 && chosen.waitlist ? chosen : null;
+  const mine = c.cohorts.find((x) => x.my_waitlist);
+  const wait = useMutation({
+    mutationFn: () => joinWaitlist(c.id, waitingFor!.id),
+    onSuccess: everything,
+    onError: (e) => setProblem(errorMessage(e)),
+  });
+  const unwait = useMutation({
+    mutationFn: () => leaveWaitlist(c.id, mine!.id),
+    onSuccess: everything,
+    onError: (e) => toast(errorMessage(e), "error"),
+  });
   const back = useMutation({
     mutationFn: () => reactivate(p!.enrollment),
     onSuccess: async () => {
@@ -246,11 +260,27 @@ function Box({ c, slug }: { c: CoursePage; slug: string }) {
           <>
             <h3 className="lms-box-head">{c.can_enroll ? tr("Take this course") : tr("Try it as a learner")}</h3>
             <CohortChoice cohorts={c.cohorts} value={cohort} onChange={setCohort} />
+            {mine?.my_waitlist && (
+              <p className="faint lms-box-line" role="status">
+                {tr("You are number {position} on the waitlist for {cohort}", { position: mine.my_waitlist.position, cohort: mine.title })}
+              </p>
+            )}
             {problem && <Alert tone="error">{isolate(problem)}</Alert>}
             <div className="lms-box-actions">
-              <Button variant="primary" loading={join.isPending} onClick={() => (setProblem(null), join.mutate())}>
-                {tr("Enrol")}
-              </Button>
+              {waitingFor ? (
+                <Button variant="primary" loading={wait.isPending} disabled={!!waitingFor.my_waitlist} onClick={() => (setProblem(null), wait.mutate())}>
+                  {tr("Join the waitlist")}
+                </Button>
+              ) : (
+                <Button variant="primary" loading={join.isPending} onClick={() => (setProblem(null), join.mutate())}>
+                  {tr("Enrol")}
+                </Button>
+              )}
+              {mine && (
+                <Button variant="ghost" loading={unwait.isPending} onClick={() => unwait.mutate()}>
+                  {tr("Leave the waitlist")}
+                </Button>
+              )}
             </div>
           </>
         ) : (
@@ -274,6 +304,7 @@ function Box({ c, slug }: { c: CoursePage; slug: string }) {
                 <strong>{isolate(s.title)}</strong>
                 <br />
                 <span className="faint">{isolate(sessionStart(s.starts_at, s.time_zone))}</span>
+                <SessionWhere venue={s.venue} />
                 {s.join_url && (
                   <>
                     {isolate(" ")}
