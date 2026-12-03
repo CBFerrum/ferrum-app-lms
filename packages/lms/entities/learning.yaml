@@ -301,4 +301,18 @@
         returns: {type: object, properties: {certificate: {type: object}}}
         completion: "The certificate is Revoked with the reason and verification shows it so"
         agent: {money: false, destructive: true, decides: true}
+    - name: verify
+      label: Verify
+      collection: true
+      permission: read
+      read_only: true
+      hidden: true
+      params: [{name: code, type: data, label: Code, required: true}]
+      contract:
+        effect: query
+        audience: anyone
+        cache: 300
+        rate: [{per: address, max: 60, seconds: 60}]
+        returns: {type: object, additionalProperties: false, properties: {valid: {type: boolean}, holder: {type: [string, "null"]}, course: {type: [string, "null"]}, issued_on: {type: [string, "null"]}, status: {type: [string, "null"]}}}
+        completion: "Whether a certificate with this code exists, and then only its holder's name, the course, the day and whether it still stands"
   list: {columns: [number, learner_name, course_title, issued_on, expires_on, status], sort: issued_on desc}

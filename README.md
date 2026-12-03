@@ -439,6 +439,7 @@ credits live attendance, enrols by rule and enrols again before certificates exp
 | **SCORM, xAPI, LTI 1.3** | Packages played in Learn; Learn's xAPI endpoint; outside tools launched with grades back | *Allow SCORM and xAPI Packages* for packages; a tool's keys for LTI |
 | **Video hosts** | YouTube, Vimeo, Loom, Wistia, Google Drive and hosts an administrator adds | Nothing |
 | **REST and MCP** | Every record and action | A person's permissions |
+| **Anyone's API** | Three declared operations a site or an app calls without signing in: the list and read of published public courses (`lms.lms_course.list`, `.read`), a public course's outline (`lms.lms_course.outline`), a free-preview lesson (`lms.lms_lesson.preview`), and the check of a certificate's code (`lms.lms_certificate.verify`: the holder's name, the course, the day and whether it stands, 60 a minute per address) | Nothing: each answers only its declared fields, cached up to 300 s |
 | **Studio and Forms** | Custom reports and fields; a form linked from a lesson; the Learning dashboard (with Studio) | Nothing |
 | **Forms (Course Evaluations)** | A learner who completes a course is asked once to evaluate it by a published survey; the score goes on the enrolment and the course keeps the count and the average | The Course Evaluations connector, Forms `>=0.10`, a published survey named in Learn Settings or on the course |
 

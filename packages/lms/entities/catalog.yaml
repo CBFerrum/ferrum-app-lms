@@ -53,6 +53,11 @@
   owner_fields: [instructors.instructor]
   description: "A course: chapters of ordered lessons (articles, videos, documents, quizzes, assignments). Its instructors and LMS managers edit it; learners enrol once it is published."
   agent: {money: false, decides: false, sends: false}
+  # Read and listed by anyone (published public courses only: the Online Learner rule's limits), declared fields only.
+  api:
+    read: {audience: anyone, fields: [title, slug, summary, description, cover_image, level, tags, estimated_hours, lesson_count, total_minutes, published_at], cache: 300}
+    list: {audience: anyone, fields: [title, slug, summary, cover_image, level, category, estimated_hours, published_at], filters: [category, level, slug],
+           sort: ["published_at desc", "title asc"], limit: 48, search: true, cache: 300}
   fields:
     - {name: title, type: data, required: true, max_length: 200, in_list: true}
     - {name: slug, type: data, unique: true, max_length: 100, in_list: true, description: "Name in links: lower-case letters, digits and hyphens; made from the title when empty"}
@@ -174,6 +179,18 @@
         returns: {type: object, properties: {left: {type: boolean}}}
         completion: "The caller is no longer waiting for the cohort; left is false when they were not"
         agent: {money: false, destructive: false, decides: false}
+    - name: outline
+      label: Outline
+      permission: read
+      read_only: true
+      hidden: true
+      contract:
+        effect: query
+        audience: anyone
+        cache: 300
+        returns: {type: object, additionalProperties: false, properties: {chapters: {type: array, items: {type: object, properties: {title: {type: string},
+                  lessons: {type: array, items: {type: object, properties: {id: {type: string, format: uuid}, title: {type: string}, lesson_type: {type: string}, duration_minutes: {type: [integer, "null"]}, preview: {type: boolean}}}}}}}}}
+        completion: "The chapters and lesson titles of a published public course, with which lessons are free to preview"
   list: {columns: [title, status, visibility, category, lesson_count], sort: title asc}
 
 - name: LmsChapter
@@ -232,6 +249,18 @@
   form:
     - {label: Lesson, fields: [title, chapter, course, position, lesson_type, duration_minutes, is_preview, required]}
     - {label: Content, fields: [content, video_url, video_embed_url, video_file, captions_file, video_seconds, watch_percent, attachment, quiz, assignment, package_file, package_standard, package_launch, package_activity, package_mastery_score, lti_tool, lti_target_url, lti_custom]}
+  actions:
+    - name: preview
+      label: Preview
+      permission: read
+      read_only: true
+      hidden: true
+      contract:
+        effect: query
+        audience: anyone
+        cache: 300
+        returns: {type: object, additionalProperties: false, properties: {title: {type: string}, lesson_type: {type: string}, body: {type: [string, "null"]}, video: {type: [string, "null"]}}}
+        completion: "What a free-preview lesson of a published public course shows; any other lesson is not found"
   list: {columns: [title, chapter, lesson_type, position, required], sort: position asc}
 
 - name: LmsLearningPathCourse

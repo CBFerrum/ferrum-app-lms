@@ -239,8 +239,9 @@ async fn course_by_slug(k: &Kernel, ctx: &Ctx, tx: &mut Tx, slug: &str) -> Resul
     }
 }
 
+/// A course anyone may see (one rule for these pages and Learn's operations for anyone, `api.rs`).
 fn public_course(c: &Doc) -> bool {
-    s(c, "status") == Some("Published") && s(c, "visibility") == Some("Public")
+    crate::api::public(c)
 }
 
 /// The course page: its description, instructors, prerequisites (those the audience may see),
@@ -380,9 +381,9 @@ async fn public(k: &Kernel, req: &SiteRequest, path: &[&str]) -> Result<SiteResp
         }
         ["courses", slug, "lessons", lesson, rest @ ..] if rest.is_empty() || rest == ["file"] => {
             let course = course_by_slug(k, &ctx, &mut tx, slug).await?.filter(public_course).ok_or_else(|| not_found("lesson"))?;
-            let lesson = match load(k, &ctx, &mut tx, "LmsLesson", uuid(lesson)?).await {
-                Ok(l) if id(&l, "course") == id(&course, "id") && util::b(&l, "is_preview") => l,
-                Ok(_) | Err(Error::NotFound(_)) => return Err(not_found("lesson")),
+            let lesson = match crate::api::preview_lesson(k, &ctx, &mut tx, uuid(lesson)?, id(&course, "id")).await {
+                Ok(l) => l,
+                Err(Error::NotFound(_)) => return Err(not_found("lesson")),
                 Err(e) => return Err(e),
             };
             tx.commit().await?;
