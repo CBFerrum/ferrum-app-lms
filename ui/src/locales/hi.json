@@ -741,5 +741,13 @@
   "{assigned} reviews assigned": "{assigned} समीक्षाएँ सौंपी गईं",
   "{done} of {asked} peer reviews in": "{asked} में से {done} सहपाठी समीक्षाएँ आ चुकी हैं",
   "{name} handed in for your group": "{name} ने आपके समूह की ओर से जमा किया",
-  "{short} submissions have fewer reviewers than asked: not enough learners have handed in": "{short} जमा किए गए कामों के समीक्षक अपेक्षा से कम हैं: पर्याप्त शिक्षार्थियों ने जमा नहीं किया"
+  "{short} submissions have fewer reviewers than asked: not enough learners have handed in": "{short} जमा किए गए कामों के समीक्षक अपेक्षा से कम हैं: पर्याप्त शिक्षार्थियों ने जमा नहीं किया",
+  "Sign up for this course": "इस पाठ्यक्रम के लिए साइन अप करें",
+  "Your name": "आपका नाम",
+  "Your email": "आपका ईमेल",
+  "Sign up": "साइन अप करें",
+  "Check your mail": "अपना मेल देखें",
+  "We sent a sign-in code to {email}. Sign in with it and you are enrolled in {course}.": "हमने {email} पर एक साइन-इन कोड भेजा है। उससे साइन इन करें और आप {course} में नामांकित हो जाएँगे।",
+  "Try again": "फिर से कोशिश करें",
+  "Sign in": "साइन इन करें"
 }

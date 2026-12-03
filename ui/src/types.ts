@@ -147,6 +147,8 @@ export interface CoursePage extends Omit<Card, "my_enrollment" | "lessons"> {
   upcoming_sessions?: Session[];
   /** A paid course, signed in. */
   sale?: Sale | null;
+  /** The public page: how a visitor signs up for the course, when the workspace takes it (src/signup.rs `offer`). */
+  signup?: { role: string; passes: Record<string, unknown> } | null;
 }
 
 export interface Path {

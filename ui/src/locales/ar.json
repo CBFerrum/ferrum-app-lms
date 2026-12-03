@@ -741,5 +741,13 @@
   "{assigned} reviews assigned": "تم تعيين {assigned} مراجعة",
   "{done} of {asked} peer reviews in": "وصلت {done} من {asked} من مراجعات الأقران",
   "{name} handed in for your group": "سلّم {name} العمل عن مجموعتك",
-  "{short} submissions have fewer reviewers than asked: not enough learners have handed in": "{short} من التسليمات لديها مراجعون أقل من المطلوب: لم يسلّم عدد كافٍ من المتعلمين"
+  "{short} submissions have fewer reviewers than asked: not enough learners have handed in": "{short} من التسليمات لديها مراجعون أقل من المطلوب: لم يسلّم عدد كافٍ من المتعلمين",
+  "Sign up for this course": "سجّل في هذه الدورة",
+  "Your name": "اسمك",
+  "Your email": "بريدك الإلكتروني",
+  "Sign up": "سجّل",
+  "Check your mail": "تحقّق من بريدك",
+  "We sent a sign-in code to {email}. Sign in with it and you are enrolled in {course}.": "أرسلنا رمز تسجيل الدخول إلى {email}. سجّل الدخول به وستُسجَّل في {course}.",
+  "Try again": "حاول مرة أخرى",
+  "Sign in": "تسجيل الدخول"
 }

@@ -266,9 +266,11 @@ compliance training with due dates, and courses can be sold to people outside th
 - **Online Learner.** A portal role for someone who signed themselves up on a course page: their own enrolments, progress, attempts,
   submissions, certificates and purchases, and the published public catalog. Lessons, quizzes and assignments reach them only through Learn's
   pages, which check their enrolment.
-- **Sign-up.** An administrator turns on public sign-up for the role. The public course page then offers it; when the mailed code is confirmed
-  the person is enrolled in that course, or, for a paid one, their order is made and the payment enrols them. The course must be published,
-  public and open to self-enrolment. A returning learner signs in with an emailed code.
+- **Sign-up.** An administrator turns on public sign-up for the role. The public course page then shows a form (name and email); a sign-in
+  code goes to that address, and when it is confirmed the person is enrolled in that course, or, for a paid one, their order is made and the
+  payment enrols them. The platform's guard counts and challenges every sign-up: the page solves the guard's challenge before it posts, and
+  a robot that does not is refused. The course must be published, public and open to self-enrolment. A returning learner signs in with an
+  emailed code.
 - **My learning** appears on the workspace's portal.
 - **The public catalog.** Published public courses at `/lms/c/{workspace}`, with free-preview lessons and the certificate check, with no sign-in.
 

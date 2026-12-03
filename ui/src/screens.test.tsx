@@ -535,6 +535,17 @@ describe("pages for anyone", () => {
     expect(html).toContain("Locked. ");
   });
 
+  it("the_course_page_offers_sign_up_only_when_the_course_takes_it", () => {
+    const page = (over: Partial<CoursePage>) => pub("/c/acme/intro-to-rust", "/c/:workspace/:slug", <PublicCourse />, (qc) => qc.setQueryData(["lms", "public", "acme", "course", "intro-to-rust"], course(over)));
+    const signup = { role: "Online Learner", passes: { course: "intro-to-rust" } };
+    expect(page({ signup: null })).not.toContain("Sign up for this course");
+    expect(page({ signup, self_enrollment: false })).not.toContain("Sign up for this course");
+    const html = page({ signup });
+    expect(html).toContain("Sign up for this course");
+    expect(html).toContain('name="website"');
+    expect(html).toContain("Sign in to enrol");
+  });
+
   it("shows a free-preview lesson", () => {
     const html = pub("/c/acme/intro-to-rust/lessons/l1", "/c/:workspace/:slug/lessons/:lesson", <PublicLesson />, (qc) => {
       qc.setQueryData(["lms", "public", "acme", "course", "intro-to-rust"], course());

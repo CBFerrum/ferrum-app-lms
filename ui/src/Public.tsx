@@ -1,7 +1,8 @@
 // What anyone with a link opens, signed in or not (the platform serves it below /lms/c/): the
 // workspace's public catalog, a course's page with its free-preview lessons, and the check that a
 // certificate is real. No sidebar and no session; the workspace is named in the address. Signing
-// in to enrol is a link to the signed-in page, which the platform guards.
+// in to enrol is a link to the signed-in page, which the platform guards; where the workspace takes
+// public sign-ups for a course, a visitor signs up on the page itself (SignUp.tsx).
 
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { type FormEvent, useEffect, useRef, useState } from "react";
@@ -18,6 +19,7 @@ import { publicPaths } from "./lesson";
 import { LessonDocument, LessonVideo } from "./LessonPage";
 import { Md } from "./Md";
 import { OutlinePanel } from "./OutlinePanel";
+import { SignUp } from "./SignUp";
 import { CourseCard } from "./parts";
 
 /** The signed-in page of a course, where enrolling is done. */
@@ -211,6 +213,7 @@ export function PublicCourse() {
                   {c.price && c.self_enrollment ? tr("Sign in to buy") : tr("Sign in to enrol")}
                 </a>
               </div>
+              {c.signup && c.self_enrollment && <SignUp workspace={workspace} signup={c.signup} course={c.title} />}
               {c.cohorts.length > 0 && (
                 <div className="lms-box-block">
                   <h3 className="lms-box-head">{tr("Cohorts")}</h3>
