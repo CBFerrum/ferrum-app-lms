@@ -206,6 +206,7 @@ mod tests {
         assert!(super::CONNECTOR_MANIFEST.contains("packages: [lms_payments]"));
         // The connector with HR calls HR's operations through the gate, at the versions it was built for.
         let mut people = ferrum_domain::packages().expect("platform packages");
+        people.extend(ferrum_app_erp::packages().expect("ERP's packages"));
         people.extend(ferrum_app_hr::packages().expect("HR's packages"));
         people.extend(super::packages().expect("app packages"));
         let linked = ferrum_meta::Catalog::from_packages(people).unwrap_or_else(|e| panic!("{e}"));
