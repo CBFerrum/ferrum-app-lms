@@ -47,6 +47,8 @@ base64 = "0.22"
 ferrum-app-commerce = { git = "https://github.com/CBFerrum/ferrum-app-commerce", branch = "main" }
 # Enrolment rules and team reports read the HR app's employees, tested with HR itself.
 ferrum-app-hr = { git = "https://github.com/CBFerrum/ferrum-app-hr", branch = "main" }
+# Course evaluations are asked through Forms' operation, tested with Forms itself.
+ferrum-app-forms = { git = "https://github.com/CBFerrum/ferrum-app-forms", branch = "main" }
 ferrum-apps = { git = "https://github.com/CBFerrum/Ferrum", branch = "main" }
 # The Learning dashboard (S8) arrives with Studio: the test installs Studio beside Learn.
 ferrum-studio = { git = "https://github.com/CBFerrum/Ferrum", branch = "main" }

@@ -22,6 +22,7 @@ mod certificate;
 mod cohort;
 mod discussion;
 mod enrollment;
+mod evaluation;
 mod gradebook;
 mod grading;
 mod group;
@@ -102,6 +103,10 @@ pub fn register(hooks: &mut HookRegistry) {
         .add_site(util::PACKAGE, site)
         // People who signed themselves up on a course page are enrolled in it (or it is bought for them).
         .add_event_sink(Arc::new(signup::SignupSink));
+    // The connector with Forms: an answered course evaluation is kept, only where Course Evaluations is installed.
+    hooks.scoped(&[evaluation::PACKAGE.to_string()], |h| {
+        h.add_event_sink(Arc::new(evaluation::Scores));
+    });
     // The connector with Commerce: only where Paid Courses is installed.
     hooks.scoped(&[payments::PACKAGE.to_string()], |h| {
         h.register("LmsCourse", Arc::new(payments::CourseHook))
@@ -119,6 +124,10 @@ pub const CONNECTOR_MANIFEST: &str = include_str!("../connectors/payments/app.ya
 /// The manifest of the connector app with HR (`connectors/hr/app.yaml`): its package is `lms_hr`, its code this crate's.
 /// It ships with Learn.
 pub const HR_CONNECTOR_MANIFEST: &str = include_str!("../connectors/hr/app.yaml");
+
+/// The manifest of the connector app with Forms (`connectors/forms/app.yaml`): its package is `lms_forms`, its code this
+/// crate's (`evaluation.rs`). It ships with Learn.
+pub const FORMS_CONNECTOR_MANIFEST: &str = include_str!("../connectors/forms/app.yaml");
 
 /// This app's reports.
 pub fn reports() -> Vec<Arc<dyn ReportSource>> {
@@ -192,7 +201,12 @@ mod tests {
                 .into_iter()
                 .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
         );
-        all.extend(super::packages().expect("app packages").into_iter().filter(|p| p.name() != super::hr::PACKAGE));
+        all.extend(
+            super::packages()
+                .expect("app packages")
+                .into_iter()
+                .filter(|p| ![super::hr::PACKAGE, super::evaluation::PACKAGE, "lms_subscriptions"].contains(&p.name())),
+        );
         let catalog = ferrum_meta::Catalog::from_packages(all).unwrap_or_else(|e| panic!("{e}"));
         let selling = ferrum_meta::effective::build(&catalog, &["lms".into(), "commerce".into(), super::payments::PACKAGE.into()], &[], 1)
             .unwrap_or_else(|e| panic!("{e}"));
@@ -208,12 +222,30 @@ mod tests {
         let mut people = ferrum_domain::packages().expect("platform packages");
         people.extend(ferrum_app_erp::packages().expect("ERP's packages"));
         people.extend(ferrum_app_hr::packages().expect("HR's packages"));
-        people.extend(super::packages().expect("app packages").into_iter().filter(|p| p.name() != super::payments::PACKAGE));
+        people.extend(
+            super::packages()
+                .expect("app packages")
+                .into_iter()
+                .filter(|p| ![super::payments::PACKAGE, super::evaluation::PACKAGE, "lms_subscriptions"].contains(&p.name())),
+        );
         let linked = ferrum_meta::Catalog::from_packages(people).unwrap_or_else(|e| panic!("{e}"));
         let uses: Vec<(&str, &str)> =
             linked.package(super::hr::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
         assert_eq!(uses, [(super::hr::FIND_EMPLOYEE, "^0.13"), (super::hr::RECORD_TRAINING, "^0.13")]);
         assert!(super::HR_CONNECTOR_MANIFEST.contains("packages: [lms_hr]"));
+        // The connector with Forms calls Forms' operation through the gate, at the version it was built for.
+        let mut surveys = ferrum_domain::packages().expect("platform packages");
+        surveys.extend(ferrum_app_forms::packages().expect("Forms' packages"));
+        surveys.extend(super::packages().expect("app packages").into_iter().filter(|p| ["lms", super::evaluation::PACKAGE].contains(&p.name())));
+        let asked = ferrum_meta::Catalog::from_packages(surveys).unwrap_or_else(|e| panic!("{e}"));
+        let uses: Vec<(&str, &str)> =
+            asked.package(super::evaluation::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
+        assert_eq!(uses, [(super::evaluation::SEND_SURVEY, "^0.2")]);
+        let evaluated =
+            ferrum_meta::effective::build(&asked, &["lms".into(), "forms".into(), super::evaluation::PACKAGE.into()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
+        assert!(evaluated.warnings.is_empty(), "{:?}", evaluated.warnings);
+        assert!(evaluated.entity("LmsCourse").is_some_and(|c| c.field("lfrm_score").is_some() && c.field("lfrm_answers").is_some()));
+        assert!(super::FORMS_CONNECTOR_MANIFEST.contains("packages: [lms_forms]"));
         let schema = ferrum_meta::effective::build(&catalog, &["lms".to_string()], &[], 1).unwrap_or_else(|e| panic!("{e}"));
         assert!(schema.warnings.is_empty(), "{:?}", schema.warnings);
         assert!(schema.entity("LmsCertificate").is_some_and(|e| e.print_template.is_some()), "the certificate print template ships");

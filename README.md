@@ -439,9 +439,10 @@ credits live attendance, enrols by rule and enrols again before certificates exp
 | **SCORM, xAPI, LTI 1.3** | Packages played in Learn; Learn's xAPI endpoint; outside tools launched with grades back | *Allow SCORM and xAPI Packages* for packages; a tool's keys for LTI |
 | **Video hosts** | YouTube, Vimeo, Loom, Wistia, Google Drive and hosts an administrator adds | Nothing |
 | **REST and MCP** | Every record and action | A person's permissions |
-| **Studio and Forms** | Custom reports and fields; a form linked from a lesson | Nothing |
+| **Studio and Forms** | Custom reports and fields; a form linked from a lesson; the Learning dashboard (with Studio) | Nothing |
+| **Forms (Course Evaluations)** | A learner who completes a course is asked once to evaluate it by a published survey; the score goes on the enrolment and the course keeps the count and the average | The Course Evaluations connector, Forms `>=0.10`, a published survey named in Learn Settings or on the course |
 
-**What the tests exercise.** Commerce, ERP, HR and Comms run as the real apps in the tests. The payment gateway is a stand-in (a plugin named `fakepay`), so no payment provider is called. Live sessions run against a stand-in for LiveKit's room service: no LiveKit server runs, so joining and attendance from a real meeting are not covered by a routine check.
+**What the tests exercise.** Commerce, ERP, HR, Forms, Studio and Comms run as the real apps in the tests. The payment gateway is a stand-in (a plugin named `fakepay`), so no payment provider is called. Live sessions run against a stand-in for LiveKit's room service: no LiveKit server runs, so joining and attendance from a real meeting are not covered by a routine check.
 
 ## 📊 How it compares
 

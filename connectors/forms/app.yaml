@@ -1,0 +1,16 @@
+# Learn's connector with Forms: a learner who completes a course is asked once to evaluate it by a Forms survey, through
+# Forms' own operation, and the course keeps the count and the average. Offered where both are installed.
+id: lms-forms
+name: Course Evaluations
+version: 0.1.0
+publisher: cbferrum
+summary: A learner who completes a course is asked once to evaluate it, and the course keeps the average score
+categories: [education, forms]
+license: AGPL-3.0-only
+homepage: https://github.com/CBFerrum/ferrum-app-lms
+support: https://github.com/CBFerrum/ferrum-app-lms/issues
+runtime: native
+platform: ">=0.4.0, <0.5"
+requires: {lms: ">=0.15", forms: ">=0.10"}
+packages: [lms_forms]
+uninstall: ask

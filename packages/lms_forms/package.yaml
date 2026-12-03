@@ -1,0 +1,24 @@
+package: lms_forms
+version: 0.1.0
+label: Learn and Forms
+description: "A learner who completes a course is asked once to evaluate it by a Forms survey, and the course keeps how many answered and the average score."
+depends: [lms, forms]
+field_prefix: lfrm_
+# Forms' operation it calls through the platform's gate (src/evaluation.rs), at the version it was built for.
+uses:
+  - {capability: forms.form.send_survey, version: "^0.2"}
+overlays:
+  - entity: LmsSettings
+    ops:
+      - {op: add_field, field: {name: lfrm_evaluation_form, type: link, to: Form, label: Course Evaluation Form,
+          description: "The published survey (Forms) a learner is asked to answer when they complete a course. Empty: nobody is asked. A course can name its own"}}
+  - entity: LmsCourse
+    ops:
+      - {op: add_field, field: {name: lfrm_evaluation_form, type: link, to: Form, label: Evaluation Form, description: "Instead of the one in Learn Settings"}}
+      - {op: add_field, field: {name: lfrm_answers, type: int, read_only: true, no_copy: true, label: Evaluations Answered}}
+      - {op: add_field, field: {name: lfrm_score_total, type: decimal, read_only: true, hidden: true, no_copy: true}}
+      - {op: add_field, field: {name: lfrm_score, type: decimal, read_only: true, no_copy: true, label: Average Evaluation Score}}
+  - entity: LmsEnrollment
+    ops:
+      - {op: add_field, field: {name: lfrm_score, type: decimal, read_only: true, no_copy: true, label: Evaluation Score}}
+      - {op: add_field, field: {name: lfrm_revision, type: int, read_only: true, hidden: true, no_copy: true}}

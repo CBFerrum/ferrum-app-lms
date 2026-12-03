@@ -23,6 +23,8 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 const PW: &str = "Correct-Horse-9";
+/// Learn's connector packages: each is left out of a catalog unless a test brings the app it connects to.
+const CONNECTORS: &[&str] = &["lms_payments", "lms_hr", "lms_forms", "lms_subscriptions"];
 const PDF: &[u8] = b"%PDF-1.4\n% Rust cheat sheet\n";
 
 fn obj(v: Value) -> Doc {
@@ -307,7 +309,7 @@ async fn scenario() {
     ferrum_kernel::vault::open(&db, opener(&url), false).await.expect("the vault");
     let mut packages = ferrum_domain::packages().expect("platform packages");
     // Learn without its Commerce connector, which paid_courses_end_to_end tests.
-    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_payments" && p.name() != "lms_hr"));
+    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| !CONNECTORS.contains(&p.name())));
     packages.push(mail_double());
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
@@ -1232,7 +1234,7 @@ async fn paid() {
             .into_iter()
             .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
     );
-    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_hr"));
+    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() == "lms_payments" || !CONNECTORS.contains(&p.name())));
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
     ferrum_domain::register(&mut hooks);
@@ -1715,7 +1717,7 @@ async fn scorm() {
     reset(&db).await;
     ferrum_kernel::vault::open(&db, opener(&url), false).await.expect("the vault");
     let mut packages = ferrum_domain::packages().expect("platform packages");
-    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_payments" && p.name() != "lms_hr"));
+    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| !CONNECTORS.contains(&p.name())));
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
     ferrum_domain::register(&mut hooks);
@@ -2213,7 +2215,7 @@ async fn live_sessions() {
     ferrum_kernel::vault::open(&db, opener(&url), false).await.expect("the vault");
     let mut packages = ferrum_domain::packages().expect("platform packages");
     packages.extend(ferrum_app_erp::packages().expect("ERP's packages"));
-    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_payments" && p.name() != "lms_hr"));
+    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| !CONNECTORS.contains(&p.name())));
     packages.extend(ferrum_app_comms::packages().expect("Comms' packages"));
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
@@ -2549,7 +2551,7 @@ async fn boot_with(
     reset(&db).await;
     ferrum_kernel::vault::open(&db, opener(&url), false).await.expect("the vault");
     let mut packages = ferrum_domain::packages().expect("platform packages");
-    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_payments" && p.name() != "lms_hr"));
+    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| !CONNECTORS.contains(&p.name())));
     packages.extend(extra);
     let catalog = Catalog::from_packages(packages).expect("catalog");
     let mut hooks = HookRegistry::default();
@@ -3881,7 +3883,7 @@ async fn platform_addresses() {
     reset(&db).await;
     ferrum_kernel::vault::open(&db, opener(&url), false).await.expect("the vault");
     let mut packages = ferrum_domain::packages().expect("platform packages");
-    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() != "lms_payments" && p.name() != "lms_hr"));
+    packages.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| !CONNECTORS.contains(&p.name())));
     packages.push(mail_double());
     let mut hooks = HookRegistry::default();
     ferrum_domain::register(&mut hooks);
@@ -5302,4 +5304,138 @@ async fn learning_dashboard() {
     // Not shared with a learner: its existence is not told.
     let e = ferrum_studio::builder::dashboard_read(&t.k, &learner, board, &Map::new(), false).await.expect_err("not shared with learners");
     assert_eq!(e.code(), "not_found");
+}
+
+// ───────────────────────────── S11-C8: course evaluations through Forms ─────────────────────────────
+
+/// Learn with the Forms app; with `connector`, the Course Evaluations connector (`lms_forms`) installed too.
+async fn boot_forms(slug: &str, connector: bool) -> T {
+    let mut extra = ferrum_app_forms::packages().expect("Forms' packages");
+    if connector {
+        extra.extend(ferrum_app_lms::packages().expect("app packages").into_iter().filter(|p| p.name() == "lms_forms"));
+    }
+    let installs: &[&str] = if connector { &["forms", "lms_forms"] } else { &["forms"] };
+    boot(slug, extra, installs, |h| {
+        h.app("forms", &[], ferrum_app_forms::register);
+        h.own("forms", &ferrum_app_forms::packages().unwrap().iter().map(|p| p.name().to_string()).collect::<Vec<_>>());
+    })
+    .await
+}
+
+/// A published NPS survey.
+async fn survey(t: &T, title: &str, publish: bool) -> Uuid {
+    let form = uid(&t
+        .insert(
+            &t.admin,
+            "Form",
+            json!({"title": title, "kind": "Survey", "min_fill_seconds": 0, "survey_metric": "NPS", "metric_question": "nps", "survey_cooldown_days": 0,
+               "questions": [{"key": "nps", "label": "How likely are you to recommend this course?", "question_type": "nps", "required": true}]}),
+        )
+        .await);
+    if publish {
+        t.act(&t.admin, "Form", form, "publish", json!({})).await;
+    }
+    form
+}
+
+/// Forms says an evaluation was answered, as its event does: ids and the score, never an answer.
+async fn evaluated(t: &T, enrollment: Uuid, score: &str, revision: i64) {
+    let mut tx = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    let payload = json!({"form": Uuid::now_v7(), "invitation": Uuid::now_v7(), "response": Uuid::now_v7(), "revision": revision, "subject_entity": "LmsEnrollment",
+                         "subject_id": enrollment.to_string(), "event_key": format!("course-evaluation:{enrollment}:1"), "metric": "NPS", "metric_score": score});
+    ferrum_kernel::outbox::enqueue(&mut tx, t.tenant, "forms.survey_answered", Some("FormResponse"), None, payload).await.unwrap();
+    tx.commit().await.unwrap();
+    drain(&t.k).await;
+}
+
+/// How many answered the course's evaluation, and their average score.
+async fn evaluation_of(t: &T, course: Uuid) -> (i64, Decimal) {
+    let c = t.get("LmsCourse", course).await;
+    (c["lfrm_answers"].as_i64().unwrap_or(0), dec(&c["lfrm_score"]))
+}
+
+/// Invitations of `form` under `key`.
+async fn invited(t: &T, form: Uuid, key: &str) -> i64 {
+    t.count("select count(*) from e_form_invitation where tenant_id = $1 and form = $2 and event_key = $3", form, key).await
+}
+
+#[test]
+fn a_completed_enrolment_gets_one_evaluation() {
+    run(evaluations());
+}
+
+async fn evaluations() {
+    let t = boot_forms("evaluations", true).await;
+    let teacher = t.user("teacher@evaluations.test", "Tara Teacher", "Instructor").await;
+    let ann = t.user("ann@evaluations.test", "Ann Lee", "Learner").await;
+    let ben = t.user("ben@evaluations.test", "Ben Ray", "Learner").await;
+    let form = survey(&t, "How was the course?", true).await;
+    t.insert(&t.admin, "LmsSettings", json!({"lfrm_evaluation_form": form.to_string()})).await;
+    let (course, lessons) = course_of(&t, &teacher, "Rust Basics", 1, json!({})).await;
+    let made = enrol(&t, &teacher, course, &["ann@evaluations.test", "ben@evaluations.test"]).await;
+    let (ea, eb) = (made["ann@evaluations.test"], made["ben@evaluations.test"]);
+
+    // Ann completes: one invitation for this completion, asked once however often it is completed again.
+    finish(&t, &ann, ea, &lessons).await;
+    let key = format!("course-evaluation:{ea}:1");
+    assert_eq!(invited(&t, form, &key).await, 1, "one invitation for the completion");
+    t.sql("update e_lms_enrollment set status = 'Active' where tenant_id = $1 and id = $2", ea).await;
+    ferrum_app_lms::maintenance(&t.k, t.tenant).await.expect("maintenance");
+    assert_eq!(t.get("LmsEnrollment", ea).await["status"], json!("Completed"), "completed again by the upkeep");
+    assert_eq!(invited(&t, form, &key).await, 1, "still one");
+    let asked = receipts_of(&t).await.into_iter().filter(|r| r.1 == "forms.form.send_survey" && r.2.contains(&key)).count();
+    assert_eq!(asked, 1, "one call under the key");
+
+    // Her answer comes back by Forms' event: on the enrolment and in the course's count and average.
+    evaluated(&t, ea, "9", 1).await;
+    assert_eq!(dec(&t.get("LmsEnrollment", ea).await["lfrm_score"]), n("9"));
+    assert_eq!(evaluation_of(&t, course).await, (1, n("9.00")));
+    evaluated(&t, ea, "9", 1).await;
+    assert_eq!(evaluation_of(&t, course).await, (1, n("9.00")), "the same event again changes nothing");
+    evaluated(&t, ea, "7", 2).await;
+    assert_eq!(dec(&t.get("LmsEnrollment", ea).await["lfrm_score"]), n("7"));
+    assert_eq!(evaluation_of(&t, course).await, (1, n("7.00")), "a later revision replaces her score");
+    evaluated(&t, ea, "9", 1).await;
+    assert_eq!(evaluation_of(&t, course).await, (1, n("7.00")), "an older revision changes nothing");
+
+    // Ben answers too: two answers, their average.
+    finish(&t, &ben, eb, &lessons).await;
+    evaluated(&t, eb, "10", 1).await;
+    assert_eq!(evaluation_of(&t, course).await, (2, n("8.50")));
+}
+
+#[test]
+fn without_forms_a_completion_is_as_before() {
+    run(no_evaluations());
+}
+
+async fn no_evaluations() {
+    let t = boot_forms("plain-completion", false).await;
+    let teacher = t.user("teacher@plain-completion.test", "Tara Teacher", "Instructor").await;
+    let ann = t.user("ann@plain-completion.test", "Ann Lee", "Learner").await;
+    survey(&t, "How was the course?", true).await;
+    let (course, lessons) = course_of(&t, &teacher, "Rust Basics", 1, json!({})).await;
+    let made = enrol(&t, &teacher, course, &["ann@plain-completion.test"]).await;
+    finish(&t, &ann, made["ann@plain-completion.test"], &lessons).await;
+    assert_eq!(t.get("LmsEnrollment", made["ann@plain-completion.test"]).await["status"], json!("Completed"));
+    assert!(receipts_of(&t).await.iter().all(|r| r.1 != "forms.form.send_survey"), "nothing is asked of Forms");
+}
+
+#[test]
+fn an_unpublished_form_does_not_stop_the_completion() {
+    run(unpublished_evaluation());
+}
+
+async fn unpublished_evaluation() {
+    let t = boot_forms("draft-survey", true).await;
+    let teacher = t.user("teacher@draft-survey.test", "Tara Teacher", "Instructor").await;
+    let ann = t.user("ann@draft-survey.test", "Ann Lee", "Learner").await;
+    let form = survey(&t, "Not yet", false).await;
+    t.insert(&t.admin, "LmsSettings", json!({"lfrm_evaluation_form": form.to_string()})).await;
+    let (course, lessons) = course_of(&t, &teacher, "Rust Basics", 1, json!({})).await;
+    let made = enrol(&t, &teacher, course, &["ann@draft-survey.test"]).await;
+    let e = made["ann@draft-survey.test"];
+    finish(&t, &ann, e, &lessons).await;
+    assert_eq!(t.get("LmsEnrollment", e).await["status"], json!("Completed"), "the completion stands");
+    assert_eq!(invited(&t, form, &format!("course-evaluation:{e}:1")).await, 0, "no invitation");
 }

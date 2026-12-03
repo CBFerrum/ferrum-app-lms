@@ -578,6 +578,7 @@ pub async fn refresh(k: &Kernel, ctx: &Ctx, tx: &mut Tx, e: &Doc, touched: Optio
     let updated = k.update_tx(&elevated(ctx), tx, "LmsEnrollment", me, values, None).await?;
     crate::path::advance_for(k, ctx, tx, s(e, "learner").unwrap_or_default(), course_id).await?;
     crate::hr::record(k, ctx, tx, e, &course, cert.as_ref()).await?;
+    crate::evaluation::ask(k, ctx, tx, &updated).await?;
     let title = s(&course, "title").unwrap_or_default();
     let n = match &cert {
         Some(c) => Notice {
