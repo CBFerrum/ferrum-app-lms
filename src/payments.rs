@@ -27,8 +27,7 @@ pub(crate) const PACKAGE: &str = "lms_payments";
 
 /// Payments' operations Paid Courses uses: each declared in its package with the versions it was built for.
 pub(crate) const CREATE: &str = "payments.payment_intent.create";
-/// Declared with the others; Learn voids nothing yet (an ended payment is asked for again, never voided by Learn).
-#[allow(dead_code)]
+/// A payment reopened by a capture taken back is voided, so the money gone is not taken a second time for an ended purchase.
 pub(crate) const VOID: &str = "payments.payment_intent.void";
 pub(crate) const REFUND: &str = "payments.payment_intent.refund";
 
@@ -250,6 +249,18 @@ fn codes(params: &Value) -> Option<String> {
     params.get("codes").and_then(Value::as_str).map(|c| util::cut(c.trim(), 300)).filter(|c| !c.is_empty())
 }
 
+/// The per-(course, learner) buy lock of every course given, in ascending course id order (so two buys never wait on each
+/// other crosswise), taken before anything is created.
+async fn lock_courses(tx: &mut Tx, tenant: Uuid, learner: &str, courses: &[Uuid]) -> Result<()> {
+    let mut ids = courses.to_vec();
+    ids.sort();
+    ids.dedup();
+    for cid in ids {
+        sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("lms-buy:{tenant}:{cid}:{learner}")).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
 /// Invoices the learner for the course and asks for the invoice through the store; a purchase still
 /// awaiting payment is asked for again rather than invoiced twice.
 async fn buy(hc: &mut HookCtx<'_>, course: &Doc, codes: &Option<String>) -> Result<Value> {
@@ -270,7 +281,7 @@ async fn buy(hc: &mut HookCtx<'_>, course: &Doc, codes: &Option<String>) -> Resu
         return Err(Error::invalid(format!("complete these courses first: {}", missing.join(", "))));
     }
     // One purchase of a course per learner at a time: two presses of Buy wait for each other, and the second finds the first.
-    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))").bind(format!("lms-buy:{}:{cid}:{learner}", ctx.tenant)).execute(&mut **hc.tx).await?;
+    lock_courses(hc.tx, ctx.tenant, &learner, &[cid]).await?;
     let enrolled: Option<String> = sqlx::query_scalar(
         "select status from e_lms_enrollment where tenant_id = $1 and course = $2 and learner = $3 order by coalesce(cycle, 1) desc limit 1",
     )
@@ -288,6 +299,15 @@ async fn buy(hc: &mut HookCtx<'_>, course: &Doc, codes: &Option<String>) -> Resu
     let purchase = match latest(hc.tx, ctx.tenant, cid, &learner).await? {
         Some((_, st)) if st == PAID => return Err(Error::invalid("you have bought this course: enrol again from its page")),
         Some((p, st)) if st == AWAITING => {
+            let bundled: Option<Uuid> = sqlx::query_scalar("select bundle from e_lms_course_purchase where tenant_id = $1 and id = $2")
+                .bind(ctx.tenant)
+                .bind(p)
+                .fetch_one(&mut **hc.tx)
+                .await?;
+            // Never paid for twice: a bundle being bought gives this course already.
+            if bundled.is_some() {
+                return Err(Error::invalid(format!("{} is in a bundle you are buying: pay for it there", s(course, "title").unwrap_or_default())));
+            }
             again(hc, &[p], &learner, s(course, "title").unwrap_or_default()).await?;
             p
         }
@@ -453,6 +473,21 @@ pub(crate) async fn follow(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> 
         if taken > Decimal::ZERO && d(&payment, "refunded_amount") >= taken {
             end_access(k, ctx, tx, invoice, None).await?;
         }
+    } else if LIVE.contains(&status) && d(&payment, "captured_amount") <= Decimal::ZERO {
+        // A capture taken back (`intent_capture_reversed`): the money is gone, so the access ends as for a refund of all
+        // of it, once (only purchases still Paid), and the reopened payment is voided so it is not taken again.
+        if end_access(k, ctx, tx, invoice, None).await? > 0 {
+            let first = purchases.iter().map(|p| p.0).min().unwrap_or(source);
+            call(
+                k,
+                ctx,
+                tx,
+                VOID,
+                json!({"id": pi, "params": {"reason": "Its capture was taken back: the course's access ended"}}),
+                format!("course-void:{first}"),
+            )
+            .await?;
+        }
     } else if ENDED.contains(&status) {
         let mut cancelled = false;
         for (purchase, _, _, st, _, _, _) in &purchases {
@@ -590,14 +625,14 @@ pub struct ReturnHook;
 impl DocHook for ReturnHook {
     async fn on_submit(&self, hc: &mut HookCtx<'_>, doc: &Doc) -> Result<()> {
         let Some(original) = id(doc, "return_against").filter(|_| b(doc, "is_return")) else { return Ok(()) };
-        end_access(hc.kernel, hc.ctx, hc.tx, original, s(doc, "id").map(str::to_string)).await
+        end_access(hc.kernel, hc.ctx, hc.tx, original, s(doc, "id").map(str::to_string)).await.map(|_| ())
     }
 }
 
 /// The money for the purchases of `invoice` came back (a credit note against it, or a refund of all of it in Payments):
 /// each purchase still Paid becomes Refund Requested (with the credit note, when one) and its enrolment is withdrawn,
 /// progress kept. Under the purchases' row locks, the ones `follow` and a withdrawal take: once, whoever comes second.
-async fn end_access(k: &Kernel, ctx: &Ctx, tx: &mut Tx, invoice: Uuid, credit_note: Option<String>) -> Result<()> {
+async fn end_access(k: &Kernel, ctx: &Ctx, tx: &mut Tx, invoice: Uuid, credit_note: Option<String>) -> Result<usize> {
     let found: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
         "select id, enrollment from e_lms_course_purchase where tenant_id = $1 and sales_invoice = $2 and status = 'Paid' order by id for update",
     )
@@ -606,6 +641,7 @@ async fn end_access(k: &Kernel, ctx: &Ctx, tx: &mut Tx, invoice: Uuid, credit_no
     .fetch_all(&mut **tx)
     .await?;
     let sctx = sys(ctx);
+    let ended = found.len();
     for (purchase, enrolment) in found {
         let mut v = Doc::new();
         set(&mut v, "status", REFUNDING);
@@ -626,7 +662,7 @@ async fn end_access(k: &Kernel, ctx: &Ctx, tx: &mut Tx, invoice: Uuid, credit_no
             }
         }
     }
-    Ok(())
+    Ok(ended)
 }
 
 /// On enrolments: withdrawing from a paid course within the refund period gives the price back.
@@ -826,10 +862,10 @@ async fn buy_bundle(hc: &mut HookCtx<'_>, bundle: &Doc, codes: &Option<String>) 
     t.account.ok_or_else(no_account)?;
     let sctx = sys(ctx);
     let title = s(bundle, "title").unwrap_or_default().to_string();
-    sqlx::query("select pg_advisory_xact_lock(hashtextextended($1, 0))")
-        .bind(format!("lms-buy-bundle:{}:{me}:{learner}", ctx.tenant))
-        .execute(&mut **hc.tx)
-        .await?;
+    // The lock a single Buy of each of its courses takes: a bundle and a course of it bought alone meet, and the second finds
+    // the first's purchase (refused below, never paid for twice); two presses of the bundle's Buy likewise.
+    let gives: Vec<Uuid> = rows(bundle, "courses").iter().filter_map(|r| id(r, "course")).collect();
+    lock_courses(hc.tx, ctx.tenant, &learner, &gives).await?;
     // Still awaiting payment: the same payment is answered, or the same invoice asked for again.
     let waiting: Vec<Uuid> = sqlx::query_scalar(
         "select id from e_lms_course_purchase where tenant_id = $1 and bundle = $2 and lower(learner) = $3 \

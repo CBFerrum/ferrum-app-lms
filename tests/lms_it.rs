@@ -5886,3 +5886,103 @@ async fn paid_courses_off() {
     t.insert(&fay, "LmsEnrollment", json!({"course": course.to_string()})).await;
     assert_eq!(counts(t).await, before, "enrolled with no purchase, invoice, payment or receipt");
 }
+
+#[test]
+fn a_capture_taken_back_ends_access_once() {
+    run(capture_reversed());
+}
+
+/// Payments takes a capture back (two people had recorded it paid, and it was not): the money is gone, so the access
+/// ends as for a refund of all of it, once, and the reopened payment is voided so it is not taken a second time.
+async fn capture_reversed() {
+    let shop = shop("reversed").await;
+    let t = &shop.t;
+    let gil = t.user("gil@reversed.test", "Gil Moss", "Learner").await;
+    let (course, _) = priced(t, &shop.teacher, "Rust Reversed", "100", None).await;
+    let purchase = vid(&t.act(&gil, "LmsCourse", course, "buy", json!({})).await["purchase"]["id"]);
+    shop.pay(purchase, "100").await;
+    let p = t.get("LmsCoursePurchase", purchase).await;
+    let (pi, enrolment) = (vid(&p["payment"]), vid(&p["enrollment"]));
+    // What Payments' reversal leaves (`apply::reverse_hand`): the payment open to its payer again, nothing captured.
+    t.sql(
+        "update e_payment_intent set status = 'Awaiting Payer', captured_amount = 0, captured_at = null, ended_at = null where tenant_id = $1 and id = $2",
+        pi,
+    )
+    .await;
+    shop.hint(purchase, "payments.intent_capture_reversed").await;
+    assert_eq!(t.get("LmsEnrollment", enrolment).await["status"], json!("Withdrawn"), "the money is gone: the access ends");
+    assert_eq!(t.get("LmsCoursePurchase", purchase).await["status"], json!("Refund Requested"));
+    let voids = || async { receipts_of(t).await.into_iter().filter(|r| r.1 == "payments.payment_intent.void").map(|r| r.2).collect::<Vec<_>>() };
+    assert_eq!(voids().await, [format!("lms:course-void:{purchase}")], "its reopened payment voided");
+    // Heard again: nothing more.
+    shop.hint(purchase, "payments.intent_capture_reversed").await;
+    assert_eq!(voids().await.len(), 1, "once");
+    assert_eq!(t.get("LmsEnrollment", enrolment).await["status"], json!("Withdrawn"));
+    assert!(field_error(t.try_act(&gil, "LmsEnrollment", enrolment, "reactivate", json!({})).await, "course").contains("buy it"));
+}
+
+#[test]
+fn a_bundle_and_one_of_its_courses_are_never_paid_twice() {
+    run(bundle_and_single());
+}
+
+/// A bundle's Buy takes the buy lock of each course it gives, the one a single Buy of that course takes: while a single
+/// Buy holds it, the bundle waits, then finds the course's purchase and is refused naming it. One payment in all.
+async fn bundle_and_single() {
+    let shop = shop("twice").await;
+    let t = &shop.t;
+    let hal = t.user("hal@twice.test", "Hal Oak", "Learner").await;
+    let mut courses = vec![];
+    let mut items = vec![];
+    for title in ["Async Twice", "Unsafe Twice"] {
+        let (c, i) = priced(t, &shop.teacher, title, "100", None).await;
+        courses.push(c);
+        items.push(json!({"item": i.to_string(), "qty": "1"}));
+    }
+    let pair = uid(&t
+        .insert(
+            &t.admin,
+            "Promotion",
+            json!({"company": shop.company.to_string(), "priority": 1, "title": "Two for 150", "gives": "Bundle Price", "amount": "150", "channels": "Learn",
+                   "bundle_items": items}),
+        )
+        .await);
+    let bundle = uid(&t
+        .insert(
+            &shop.manager,
+            "LmsCourseBundle",
+            json!({"title": "Rust Twice", "promotion": pair.to_string(), "courses": courses.iter().map(|c| json!({"course": c.to_string()})).collect::<Vec<_>>()}),
+        )
+        .await);
+    let single = *courses.iter().max().unwrap();
+    // The single Buy, in a transaction of the test's own that holds the course's lock (the deterministic form of the race).
+    let mut held = t.k.db.tenant_tx(t.tenant).await.unwrap();
+    advisory(&mut held, &format!("lms-buy:{}:{single}:hal@twice.test", t.tenant)).await;
+    let bundled = {
+        let (k, hal) = (t.k.clone(), hal.clone());
+        tokio::spawn(async move { k.run_action(&hal, "LmsCourseBundle", bundle, "buy", json!({})).await })
+    };
+    assert!(blocked(t).await, "the bundle waits for the course's buy lock");
+    t.k.run_action_tx(&hal, &mut held, "LmsCourse", single, "buy", &json!({})).await.expect("bought alone");
+    held.commit().await.unwrap();
+    let title = t.get("LmsCourse", single).await["title"].as_str().unwrap().to_string();
+    let refused = bundled.await.unwrap();
+    assert!(err(refused).to_string().contains(&title), "refused, naming the course it gives already");
+    assert_eq!(
+        t.count(
+            "select count(*) from e_payment_intent i join e_lms_course_purchase p on p.tenant_id = i.tenant_id and i.source_id = p.id::text \
+             where i.tenant_id = $1 and p.learner = $3 and $2 = $2",
+            single,
+            "hal@twice.test"
+        )
+        .await,
+        1,
+        "one payment in all"
+    );
+    // And the other way: the bundle's purchase awaiting, a single Buy of its course is refused naming it.
+    let other = *courses.iter().min().unwrap();
+    let ivy = t.user("ivy@twice.test", "Ivy Ash", "Learner").await;
+    t.act(&ivy, "LmsCourseBundle", bundle, "buy", json!({})).await;
+    let other_title = t.get("LmsCourse", other).await["title"].as_str().unwrap().to_string();
+    assert!(err(t.try_act(&ivy, "LmsCourse", other, "buy", json!({})).await).to_string().contains(&other_title));
+}
