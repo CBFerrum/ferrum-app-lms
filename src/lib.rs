@@ -192,7 +192,7 @@ mod tests {
                 .into_iter()
                 .filter(|p| !["commerce_subscriptions", "commerce_telecom"].contains(&p.name())),
         );
-        all.extend(super::packages().expect("app packages"));
+        all.extend(super::packages().expect("app packages").into_iter().filter(|p| p.name() != super::hr::PACKAGE));
         let catalog = ferrum_meta::Catalog::from_packages(all).unwrap_or_else(|e| panic!("{e}"));
         let selling = ferrum_meta::effective::build(&catalog, &["lms".into(), "commerce".into(), super::payments::PACKAGE.into()], &[], 1)
             .unwrap_or_else(|e| panic!("{e}"));

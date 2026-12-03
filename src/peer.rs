@@ -66,15 +66,15 @@ pub async fn assign(k: &Kernel, ctx: &Ctx, tx: &mut Tx, assignment: &Doc) -> Res
     };
     let authors: Vec<(String, Option<String>)> = work.iter().map(|w| (w.1.clone(), w.2.clone())).collect();
     let mut made: Vec<(Uuid, String)> = Vec::new();
-    for (sub, author, _, _, group) in &work {
+    for (at, (sub, author, _, _, group)) in work.iter().enumerate() {
         while have.get(sub).map_or(0, Vec::len) < want {
             let taken: HashSet<&String> = have.get(sub).into_iter().flatten().collect();
-            // The least loaded other author first; ties go to the one who handed in earlier.
+            // The least loaded other author first; ties go to the next one round the ring from this author, so a first run spreads evenly.
             let pick = authors
                 .iter()
                 .enumerate()
                 .filter(|(_, (a, _))| a != author && !taken.contains(a) && !group.is_some_and(|g| teams.iter().any(|t| t.0 == g && t.1 == a.to_lowercase())))
-                .min_by_key(|(i, (a, _))| (load_of.get(a).copied().unwrap_or(0), *i));
+                .min_by_key(|(j, (a, _))| (load_of.get(a).copied().unwrap_or(0), (*j + authors.len() - at) % authors.len()));
             let Some((_, (reviewer, name))) = pick else { break };
             let (reviewer, name) = (reviewer.clone(), name.clone());
             let v = Map::from_iter([
