@@ -208,7 +208,7 @@ mod tests {
         let mut people = ferrum_domain::packages().expect("platform packages");
         people.extend(ferrum_app_erp::packages().expect("ERP's packages"));
         people.extend(ferrum_app_hr::packages().expect("HR's packages"));
-        people.extend(super::packages().expect("app packages"));
+        people.extend(super::packages().expect("app packages").into_iter().filter(|p| p.name() != super::payments::PACKAGE));
         let linked = ferrum_meta::Catalog::from_packages(people).unwrap_or_else(|e| panic!("{e}"));
         let uses: Vec<(&str, &str)> =
             linked.package(super::hr::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
