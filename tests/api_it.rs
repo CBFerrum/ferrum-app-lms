@@ -147,6 +147,7 @@ fn keys_in(v: &Value, out: &mut Vec<String>) {
 }
 
 #[test]
+#[ignore = "waits for the platform's anonymous-caller door (A11 API-2), on platform main only at the API landing: run with --ignored then"]
 fn preview_only_for_anyone() {
     run(preview());
 }
@@ -165,6 +166,7 @@ async fn preview() {
 }
 
 #[test]
+#[ignore = "waits for the platform's anonymous-caller door (A11 API-2), on platform main only at the API landing: run with --ignored then"]
 fn the_outline_shows_titles_never_content() {
     run(outline());
 }
@@ -190,6 +192,7 @@ async fn outline() {
 }
 
 #[test]
+#[ignore = "waits for the platform's anonymous-caller door (A11 API-2), on platform main only at the API landing: run with --ignored then"]
 fn certificate_verify_shows_published_fields_only() {
     run(verify());
 }
@@ -225,6 +228,7 @@ async fn verify() {
 }
 
 #[test]
+#[ignore = "waits for the platform's anonymous-caller door (A11 API-2), on platform main only at the API landing: run with --ignored then"]
 fn the_course_list_for_anyone_holds_only_published_public_courses() {
     run(list());
 }
