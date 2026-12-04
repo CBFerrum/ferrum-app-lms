@@ -6009,3 +6009,48 @@ async fn late_money() {
     shop.hint(purchase, "payments.intent_captured").await;
     assert!(receipts_of(t).await.iter().all(|r| r.1 != "payments.payment_intent.refund"), "Payments gives late money back: Learn asks nothing");
 }
+
+#[test]
+fn a_refund_that_failed_in_payments_is_heard_and_asked_again() {
+    run(refund_failed());
+}
+
+/// A withdrawal's refund fails in Payments: the purchase says so with Payments' reason (read back, the event is a hint),
+/// and an LMS manager asks it again under a key carrying the attempt.
+async fn refund_failed() {
+    let shop = shop("refundfail").await;
+    let t = &shop.t;
+    let kim = t.user("kim@refundfail.test", "Kim Lake", "Learner").await;
+    let (course, _) = priced(t, &shop.teacher, "Rust Refused Back", "100", None).await;
+    let purchase = vid(&t.act(&kim, "LmsCourse", course, "buy", json!({})).await["purchase"]["id"]);
+    shop.pay(purchase, "100").await;
+    let enrolment = vid(&t.get("LmsCoursePurchase", purchase).await["enrollment"]);
+    t.act(&kim, "LmsEnrollment", enrolment, "withdraw", json!({})).await;
+    let p = t.get("LmsCoursePurchase", purchase).await;
+    let (pi, first) = (vid(&p["payment"]), vid(&p["payment_refund"]));
+    // What Payments records when the refund fails, and its event.
+    t.sql("update e_payment_refund set status = 'Failed', failure_reason = 'The bank refused it' where tenant_id = $1 and id = $2", first).await;
+    t.sql("update e_payment_intent set refund_reserved = 0 where tenant_id = $1 and id = $2", pi).await;
+    let failed = || async {
+        let mut tx = t.k.db.tenant_tx(t.tenant).await.unwrap();
+        let payload = json!({"refund": first, "intent": pi, "source_entity": "LmsCoursePurchase", "source_id": purchase.to_string(), "purpose": "course", "status": "Failed"});
+        ferrum_kernel::outbox::enqueue(&mut tx, t.tenant, "payments.refund_failed", Some("PaymentRefund"), Some(first), payload).await.unwrap();
+        tx.commit().await.unwrap();
+        drain(&t.k).await;
+    };
+    failed().await;
+    let p = t.get("LmsCoursePurchase", purchase).await;
+    assert_eq!((p["status"].clone(), p["refund_failure"].clone()), (json!("Refund Failed"), json!("The bank refused it")), "heard, with Payments' reason");
+    assert!(t.try_act(&kim, "LmsCoursePurchase", purchase, "refund_again", json!({})).await.is_err(), "a manager's decision");
+    let asked = t.act(&shop.manager, "LmsCoursePurchase", purchase, "refund_again", json!({})).await;
+    let second = vid(&asked["refund"]);
+    assert_ne!(second, first, "a new refund");
+    let p = t.get("LmsCoursePurchase", purchase).await;
+    assert_eq!((p["status"].clone(), p["payment_refund"].clone()), (json!("Refund Requested"), json!(second.to_string())));
+    let keys: Vec<String> = receipts_of(t).await.into_iter().filter(|r| r.1 == "payments.payment_intent.refund").map(|r| r.2).collect();
+    assert_eq!(keys, [format!("lms:course-refund:{purchase}"), format!("lms:course-refund:2:{purchase}")], "the attempt is in the key");
+    // The old failure heard again changes nothing; asking again needs a failed refund.
+    failed().await;
+    assert_eq!(t.get("LmsCoursePurchase", purchase).await["status"], json!("Refund Requested"));
+    assert!(t.try_act(&shop.manager, "LmsCoursePurchase", purchase, "refund_again", json!({})).await.is_err());
+}

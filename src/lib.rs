@@ -124,6 +124,7 @@ pub fn register(hooks: &mut HookRegistry) {
             .register("LmsEnrollment", Arc::new(payments::EnrollmentHook))
             .register("SalesInvoice", Arc::new(payments::ReturnHook))
             .register("LmsCourseBundle", Arc::new(payments::BundleHook))
+            .register("LmsCoursePurchase", Arc::new(payments::PurchaseHook))
             .add_event_sink(Arc::new(payments::CoursePayments));
     });
 }
@@ -239,7 +240,8 @@ mod tests {
                 (super::payments::VOID, "^0.1"),
                 (super::payments::REFUND, "^0.1"),
                 (super::payments::READ, "^0.1"),
-                (super::payments::LIST, "^0.1")
+                (super::payments::LIST, "^0.1"),
+                (super::payments::REFUND_READ, "^0.1")
             ]
         );
         assert!(selling.entity("LmsCoursePurchase").is_some_and(|p| p.field("payment").is_some() && p.field("payment_request").is_none()));

@@ -34,6 +34,8 @@ pub(crate) const REFUND: &str = "payments.payment_intent.refund";
 /// the `lms-buy` lock serialise everything Learn does with them.
 pub(crate) const READ: &str = "payments.payment_intent.read";
 pub(crate) const LIST: &str = "payments.payment_intent.list";
+/// A refund Learn asked, read back when Payments says it failed.
+pub(crate) const REFUND_READ: &str = "payments.payment_refund.read";
 
 /// Who claims Payments' events here (`outbox::first_time`).
 const CONSUMER: &str = "lms.course_payments";
@@ -98,6 +100,7 @@ const AWAITING: &str = "Awaiting Payment";
 const PAID: &str = "Paid";
 const CANCELLED: &str = "Cancelled";
 const REFUNDING: &str = "Refund Requested";
+const REFUND_FAILED: &str = "Refund Failed";
 /// The channel courses are sold on, as ERP's promotions name it: a promotion for "Learn" applies to
 /// course invoices only.
 pub(crate) const CHANNEL: &str = "Learn";
@@ -598,6 +601,68 @@ async fn enrol(k: &Kernel, ctx: &Ctx, tx: &mut Tx, purchase: Uuid, course: Uuid,
     Ok(())
 }
 
+/// A refund Learn asked, read back from Payments (the event is a hint): failed or declined there, each purchase still
+/// waiting for it is `Refund Failed` with Payments' reason, under its row lock, and an LMS manager may ask it again.
+async fn refund_heard(k: &Kernel, ctx: &Ctx, tx: &mut Tx, rf: Uuid) -> Result<()> {
+    let read = k.call_tx(&crate::keys::handle(k)?, &sys(ctx), tx, &Invocation::new(REFUND_READ, json!({"id": rf}))).await?.result;
+    let status = read.get("status").and_then(Value::as_str).unwrap_or_default();
+    if !matches!(status, "Failed" | "Declined") {
+        return Ok(());
+    }
+    let why = ["failure_reason", "last_refusal"]
+        .iter()
+        .find_map(|f| read.get(*f).and_then(Value::as_str).filter(|v| !v.trim().is_empty()))
+        .map_or_else(|| format!("the refund was {}", status.to_lowercase()), |v| util::cut(v, 1000));
+    let waiting: Vec<Uuid> = sqlx::query_scalar(
+        "select id from e_lms_course_purchase where tenant_id = $1 and payment_refund = $2 and status = 'Refund Requested' order by id for update",
+    )
+    .bind(ctx.tenant)
+    .bind(rf)
+    .fetch_all(&mut **tx)
+    .await?;
+    for purchase in waiting {
+        let mut v = Doc::new();
+        set(&mut v, "status", REFUND_FAILED);
+        set(&mut v, "refund_failure", why.as_str());
+        k.set_values_tx(&sys(ctx), tx, "LmsCoursePurchase", purchase, v).await?;
+    }
+    Ok(())
+}
+
+/// On purchases: Ask Refund Again, after a refund failed in Payments (an LMS manager's decision).
+pub struct PurchaseHook;
+
+#[async_trait]
+impl DocHook for PurchaseHook {
+    async fn action(&self, hc: &mut HookCtx<'_>, name: &str, doc: &Doc, _params: &Value) -> Result<Option<Value>> {
+        if name != "refund_again" {
+            return Ok(None);
+        }
+        let purchase = doc_id(doc)?;
+        let sctx = sys(hc.ctx);
+        let p = hc.kernel.get_tx(&sctx, hc.tx, "LmsCoursePurchase", purchase, true).await?;
+        if s(&p, "status") != Some(REFUND_FAILED) {
+            return Err(Error::invalid("only a purchase whose refund failed is refunded again"));
+        }
+        let (Some(pi), Some(failed)) = (id(&p, "payment"), id(&p, "payment_refund")) else {
+            return Err(Error::invalid("this purchase has no refund to ask again"));
+        };
+        let old = hc.kernel.call_tx(&crate::keys::handle(hc.kernel)?, &sctx, hc.tx, &Invocation::new(REFUND_READ, json!({"id": failed}))).await?.result;
+        // The attempt is in the key: the first ask was `course-refund:{purchase}`, the n-th is `course-refund:{n}:{purchase}`.
+        let attempt = p.get("refund_attempts").and_then(Value::as_i64).unwrap_or(1).max(1) + 1;
+        let note = format!("Asked again after a refund that failed: {}", s(&p, "refund_failure").unwrap_or_default());
+        let step = format!("course-refund:{attempt}");
+        let back = refund(hc.kernel, hc.ctx, hc.tx, &step, purchase, pi, d(&old, "amount"), id(&p, "credit_note"), &note, false).await?;
+        let mut v = Doc::new();
+        set(&mut v, "status", REFUNDING);
+        set(&mut v, "payment_refund", back.to_string());
+        set(&mut v, "refund_failure", Value::Null);
+        set(&mut v, "refund_attempts", attempt);
+        hc.kernel.set_values_tx(&sctx, hc.tx, "LmsCoursePurchase", purchase, v).await?;
+        Ok(Some(json!({"refund": back, "status": REFUNDING})))
+    }
+}
+
 /// Payments' events about course payments: claimed once each, then the payment read and the purchases followed (never by
 /// the event's own topic: it is a hint).
 pub struct CoursePayments;
@@ -612,7 +677,11 @@ impl EventSink for CoursePayments {
         let topic = ev.topic.strip_prefix("payments.").unwrap_or_default();
         let ours = ev.payload.get("source_entity").and_then(Value::as_str) == Some("LmsCoursePurchase")
             && ev.payload.get("purpose").and_then(Value::as_str) == Some(PURPOSE);
-        if !ours || !matches!(topic, "intent_captured" | "intent_capture_reversed" | "intent_voided" | "intent_expired" | "intent_failed" | "refund_succeeded")
+        if !ours
+            || !matches!(
+                topic,
+                "intent_captured" | "intent_capture_reversed" | "intent_voided" | "intent_expired" | "intent_failed" | "refund_succeeded" | "refund_failed"
+            )
         {
             return Ok(());
         }
@@ -625,7 +694,10 @@ impl EventSink for CoursePayments {
         ferrum_kernel::with_retry(|| async {
             let mut tx = k.db.tenant_tx(ev.tenant_id).await?;
             if outbox::first_time(&mut tx, ev.tenant_id, CONSUMER, ev.id).await? {
-                follow(k, &ctx, &mut tx, source).await?;
+                match ev.payload.get("refund").and_then(Value::as_str).and_then(|v| v.parse::<Uuid>().ok()).filter(|_| topic == "refund_failed") {
+                    Some(rf) => refund_heard(k, &ctx, &mut tx, rf).await?,
+                    None => follow(k, &ctx, &mut tx, source).await?,
+                }
             }
             tx.commit().await?;
             Ok(())
@@ -777,6 +849,24 @@ pub(crate) async fn upkeep(k: &Kernel, ctx: &Ctx) -> Result<usize> {
         ferrum_kernel::with_retry(|| async {
             let mut tx = k.db.tenant_tx(ctx.tenant).await?;
             follow(k, ctx, &mut tx, source).await?;
+            tx.commit().await?;
+            Ok(())
+        })
+        .await?;
+        done += 1;
+    }
+    let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+    let asked: Vec<Uuid> = sqlx::query_scalar(
+        "select distinct payment_refund from e_lms_course_purchase where tenant_id = $1 and status = 'Refund Requested' and payment_refund is not null limit 200",
+    )
+    .bind(ctx.tenant)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    for rf in asked {
+        ferrum_kernel::with_retry(|| async {
+            let mut tx = k.db.tenant_tx(ctx.tenant).await?;
+            refund_heard(k, ctx, &mut tx, rf).await?;
             tx.commit().await?;
             Ok(())
         })

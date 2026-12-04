@@ -12,6 +12,7 @@ uses:
   - {capability: payments.payment_intent.refund, version: "^0.1"}
   - {capability: payments.payment_intent.read, version: "^0.1"}
   - {capability: payments.payment_intent.list, version: "^0.1"}
+  - {capability: payments.payment_refund.read, version: "^0.1"}
 
 overlays:
   - entity: LmsCourse

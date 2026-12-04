@@ -22,6 +22,7 @@ promotions; Payments takes the money. Learn reads no table of either: it calls P
 | `payments.payment_intent.refund` | `^0.1` | Withdrawing in time (`approve: false`); a payment taken after its purchase was cancelled (`approve: true`, else `false`) | `course-refund:<purchase>`, `course-late-refund:<purchase>` |
 | `payments.payment_intent.void` | `^0.1` | A payment reopened by a capture taken back (its purchase's access ended) | `course-void:<purchase>` |
 | `payments.payment_intent.read`, `.list` | `^0.1` | Every read of a payment (the page's way to pay, Buy pressed again, each event and the upkeep) and the count of a purchase's payments: never Payments' tables, never locked | none (queries) |
+| `payments.payment_refund.read` | `^0.1` | A refund Learn asked, read back when Payments says it failed (and by the upkeep) | none (a query) |
 
 ## Buying
 
@@ -50,6 +51,8 @@ purchase waits for. Upgrading from 0.3: purchases awaiting an old Commerce payme
   the payment made in Payments (`payments.refund_succeeded`, then the payment read). The purchase becomes `Refund Requested` and the
   enrolment is withdrawn, progress kept. A capture Payments takes back (`intent_capture_reversed`) ends the access the same way, and
   the reopened payment is voided.
+- A refund that fails in Payments (`payments.refund_failed`, then the refund read back) leaves the purchase `Refund Failed` with
+  Payments' reason; an LMS manager's Ask Refund Again asks it once more, under `course-refund:<attempt>:<purchase>`.
 - A course is never paid for twice: every Buy, of a course or a bundle, holds the buy lock of each course it gives; a course already
   bought or being paid for, alone or in a bundle, refuses the other Buy, naming the course.
 - Learners read their own purchases. Instructors read all of them, and LMS managers read and export them.
