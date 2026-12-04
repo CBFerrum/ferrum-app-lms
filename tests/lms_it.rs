@@ -6054,3 +6054,29 @@ async fn refund_failed() {
     assert_eq!(t.get("LmsCoursePurchase", purchase).await["status"], json!("Refund Requested"));
     assert!(t.try_act(&shop.manager, "LmsCoursePurchase", purchase, "refund_again", json!({})).await.is_err());
 }
+
+#[test]
+fn a_second_capture_taken_back_is_voided_again() {
+    run(reversed_twice());
+}
+
+/// A payment voided after its capture was taken back, captured again and taken back again: it is voided again, under
+/// a key of its own (the attempt), not replayed by the first void's key.
+async fn reversed_twice() {
+    let shop = shop("twicerev").await;
+    let t = &shop.t;
+    let lee = t.user("lee@twicerev.test", "Lee Fern", "Learner").await;
+    let (course, _) = priced(t, &shop.teacher, "Rust Twice Back", "100", None).await;
+    let purchase = vid(&t.act(&lee, "LmsCourse", course, "buy", json!({})).await["purchase"]["id"]);
+    shop.pay(purchase, "100").await;
+    let pi = vid(&t.get("LmsCoursePurchase", purchase).await["payment"]);
+    let reopened = "update e_payment_intent set status = 'Awaiting Payer', closing = null, captured_amount = 0, captured_at = null, ended_at = null \
+                    where tenant_id = $1 and id = $2";
+    t.sql(reopened, pi).await;
+    shop.hint(purchase, "payments.intent_capture_reversed").await;
+    // Captured again by hand, and taken back again (Payments' states, set as its reversal leaves them).
+    t.sql(reopened, pi).await;
+    shop.hint(purchase, "payments.intent_capture_reversed").await;
+    let voids: Vec<String> = receipts_of(t).await.into_iter().filter(|r| r.1 == "payments.payment_intent.void").map(|r| r.2).collect();
+    assert_eq!(voids, [format!("lms:course-void:{purchase}"), format!("lms:course-void:{purchase}:1")], "voided again, under the attempt's key");
+}

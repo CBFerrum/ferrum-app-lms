@@ -497,17 +497,22 @@ pub(crate) async fn follow(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> 
     } else if LIVE.contains(&status) && d(&payment, "captured_amount") <= Decimal::ZERO {
         // A capture taken back (`intent_capture_reversed`): the money is gone, so the access ends as for a refund of all
         // of it, once (only purchases still Paid), and the reopened payment is voided so it is not taken again.
-        if end_access(k, ctx, tx, invoice, None).await? > 0 {
-            let first = purchases.iter().map(|p| p.0).min().unwrap_or(source);
-            call(
-                k,
-                ctx,
-                tx,
-                VOID,
-                json!({"id": pi, "params": {"reason": "Its capture was taken back: the course's access ended"}}),
-                format!("course-void:{first}"),
-            )
+        // A later capture of the same payment taken back again is voided again: each void's key carries its attempt.
+        let ended = end_access(k, ctx, tx, invoice, None).await?;
+        let first = purchases.iter().map(|p| p.0).min().unwrap_or(source);
+        let voids: i64 = sqlx::query_scalar("select coalesce(payment_voids, 0)::bigint from e_lms_course_purchase where tenant_id = $1 and id = $2")
+            .bind(ctx.tenant)
+            .bind(first)
+            .fetch_one(&mut **tx)
             .await?;
+        let closing = payment.get("closing").is_some_and(|c| !c.is_null());
+        if (ended > 0 || voids > 0) && !closing {
+            let key = if voids == 0 { format!("course-void:{first}") } else { format!("course-void:{first}:{voids}") };
+            let reason = "Its capture was taken back: the course's access ended";
+            call(k, ctx, tx, VOID, json!({"id": pi, "params": {"reason": reason}}), key).await?;
+            let mut v = Doc::new();
+            set(&mut v, "payment_voids", voids + 1);
+            k.set_values_tx(&sctx, tx, "LmsCoursePurchase", first, v).await?;
         }
     } else if ENDED.contains(&status) || status == "Captured" {
         let mut cancelled = false;

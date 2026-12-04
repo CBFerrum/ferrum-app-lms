@@ -21,6 +21,7 @@
     - {name: credit_note, type: link, to: SalesInvoice, read_only: true, no_copy: true}
     - {name: payment_refund, type: link, to: PaymentRefund, read_only: true, no_copy: true}
     - {name: refund_failure, type: text, max_length: 1000, read_only: true, no_copy: true, label: Why the Refund Failed, description: "Payments' reason, when the refund failed there"}
+    - {name: payment_voids, type: int, read_only: true, no_copy: true, hidden: true, description: "How many times Learn voided its payment after a capture was taken back (the attempt is in the void's key)"}
     - {name: refund_attempts, type: int, read_only: true, no_copy: true, hidden: true, description: "How many times its refund was asked (the attempt is in the refund's key)"}
     - {name: bundle, type: link, to: LmsCourseBundle, read_only: true, no_copy: true, in_filter: true, description: "Bought with the other courses of this bundle, on one invoice"}
   form:
