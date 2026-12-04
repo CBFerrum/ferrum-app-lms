@@ -30,6 +30,10 @@ pub(crate) const CREATE: &str = "payments.payment_intent.create";
 /// A payment reopened by a capture taken back is voided, so the money gone is not taken a second time for an ended purchase.
 pub(crate) const VOID: &str = "payments.payment_intent.void";
 pub(crate) const REFUND: &str = "payments.payment_intent.refund";
+/// Payments' payments are read through its operations, never its tables, and never locked: the purchase's row lock and
+/// the `lms-buy` lock serialise everything Learn does with them.
+pub(crate) const READ: &str = "payments.payment_intent.read";
+pub(crate) const LIST: &str = "payments.payment_intent.list";
 
 /// Who claims Payments' events here (`outbox::first_time`).
 const CONSUMER: &str = "lms.course_payments";
@@ -43,6 +47,19 @@ const PURPOSE: &str = "course";
 /// Payments' operation `capability` on `input`, as Learn, for `ctx`'s person, in `tx`, once per `key`: its result.
 async fn call(k: &Kernel, ctx: &Ctx, tx: &mut Tx, capability: &str, input: Value, key: String) -> Result<Value> {
     Ok(k.call_tx(&crate::keys::handle(k)?, ctx, tx, &Invocation::new(capability, input).key(key)).await?.result)
+}
+
+/// Payment `pi` as Payments reads it now (as the system, through the gate as Learn).
+async fn read(k: &Kernel, ctx: &Ctx, tx: &mut Tx, pi: Uuid) -> Result<Doc> {
+    let answer = k.call_tx(&crate::keys::handle(k)?, &sys(ctx), tx, &Invocation::new(READ, json!({"id": pi}))).await?.result;
+    answer.as_object().cloned().ok_or_else(|| Error::internal("Payments answered no payment"))
+}
+
+/// How many payments Payments has made for purchase `source` (through the gate as Learn).
+async fn payments_of(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> Result<usize> {
+    let input = json!({"filters": [["source_entity", "=", "LmsCoursePurchase"], ["source_id", "=", source.to_string()]], "limit": 1000});
+    let answer = k.call_tx(&crate::keys::handle(k)?, &sys(ctx), tx, &Invocation::new(LIST, input)).await?.result;
+    Ok(answer.get("rows").or_else(|| answer.get("items")).unwrap_or(&answer).as_array().map_or(0, Vec::len))
 }
 
 /// The id a result names under `field`.
@@ -213,7 +230,7 @@ pub(crate) async fn offer(k: &Kernel, ctx: &Ctx, tx: &mut Tx, course: &Doc, enro
 async fn view(k: &Kernel, ctx: &Ctx, tx: &mut Tx, purchase: Uuid) -> Result<Value> {
     let p = load(k, ctx, tx, "LmsCoursePurchase", purchase).await?;
     let payment_url = match id(&p, "payment").filter(|_| s(&p, "status") == Some(AWAITING)) {
-        Some(pi) => match k.get_tx(&sys(ctx), tx, "PaymentIntent", pi, false).await {
+        Some(pi) => match read(k, ctx, tx, pi).await {
             Ok(payment) if payable(&payment) => payment.get("pay_url").cloned().filter(|u| !u.is_null()),
             Ok(_) | Err(Error::NotFound(_)) => None,
             Err(e) => return Err(e),
@@ -380,8 +397,7 @@ async fn ask_for(hc: &mut HookCtx<'_>, inv: &Doc, purchases: &[Uuid], learner: &
         return Err(Error::invalid("nothing is outstanding on this purchase's invoice"));
     }
     let source = *purchases.iter().min().ok_or_else(|| Error::internal("a payment for no purchase"))?;
-    let filters = ferrum_kernel::query::parse_filters(&json!([["source_entity", "=", "LmsCoursePurchase"], ["source_id", "=", source.to_string()]]))?;
-    let had = hc.kernel.find_tx(&sctx, hc.tx, "PaymentIntent", &filters, None, 1000).await?.len();
+    let had = payments_of(hc.kernel, hc.ctx, hc.tx, source).await?;
     let name = util::user(hc.tx, hc.ctx.tenant, learner).await?.map(|u| u.name()).unwrap_or_else(|| learner.to_string());
     let values = json!({
         "account": account, "invoice": doc_id(inv)?, "amount": money(d(inv, "outstanding_amount")),
@@ -411,7 +427,7 @@ async fn again(hc: &mut HookCtx<'_>, purchases: &[Uuid], learner: &str, what: &s
     let invoice = id(&doc, "sales_invoice").ok_or_else(|| Error::internal("a purchase without its invoice"))?;
     let status = match id(&doc, "payment") {
         Some(pi) => {
-            let payment = hc.kernel.get_tx(&sctx, hc.tx, "PaymentIntent", pi, true).await?;
+            let payment = read(hc.kernel, hc.ctx, hc.tx, pi).await?;
             if payable(&payment) {
                 return Ok(());
             }
@@ -447,7 +463,7 @@ pub(crate) async fn follow(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> 
     .fetch_all(&mut **tx)
     .await?;
     let Some(pi) = purchases.iter().find_map(|p| p.5) else { return Ok(()) };
-    let payment = k.get_tx(&sctx, tx, "PaymentIntent", pi, true).await?;
+    let payment = read(k, ctx, tx, pi).await?;
     let status = s(&payment, "status").unwrap_or_default();
     if status == "Captured" {
         let mut late = Vec::new();

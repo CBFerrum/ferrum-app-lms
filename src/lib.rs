@@ -232,7 +232,16 @@ mod tests {
         // What it calls of Payments is what its package declares, at the versions it was built for.
         let uses: Vec<(&str, &str)> =
             catalog.package(super::payments::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
-        assert_eq!(uses, [(super::payments::CREATE, "^0.1"), (super::payments::VOID, "^0.1"), (super::payments::REFUND, "^0.1")]);
+        assert_eq!(
+            uses,
+            [
+                (super::payments::CREATE, "^0.1"),
+                (super::payments::VOID, "^0.1"),
+                (super::payments::REFUND, "^0.1"),
+                (super::payments::READ, "^0.1"),
+                (super::payments::LIST, "^0.1")
+            ]
+        );
         assert!(selling.entity("LmsCoursePurchase").is_some_and(|p| p.field("payment").is_some() && p.field("payment_request").is_none()));
         assert!(super::CONNECTOR_MANIFEST.contains("packages: [lms_payments]"));
         // The connector with HR calls HR's operations through the gate, at the versions it was built for.

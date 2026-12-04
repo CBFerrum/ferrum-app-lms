@@ -21,6 +21,7 @@ promotions; Payments takes the money. Learn reads no table of either: it calls P
 | `payments.payment_intent.create` | `^0.1` | Buy: what is owed on the invoice, `source_entity` `LmsCoursePurchase`, `purpose` `course` | `course:<lowest purchase of the invoice>:<n>` (n: how many payments it had; a new one only after the last ended) |
 | `payments.payment_intent.refund` | `^0.1` | Withdrawing in time (`approve: false`); a payment taken after its purchase was cancelled (`approve: true`, else `false`) | `course-refund:<purchase>`, `course-late-refund:<purchase>` |
 | `payments.payment_intent.void` | `^0.1` | A payment reopened by a capture taken back (its purchase's access ended) | `course-void:<purchase>` |
+| `payments.payment_intent.read`, `.list` | `^0.1` | Every read of a payment (the page's way to pay, Buy pressed again, each event and the upkeep) and the count of a purchase's payments: never Payments' tables, never locked | none (queries) |
 
 ## Buying
 
