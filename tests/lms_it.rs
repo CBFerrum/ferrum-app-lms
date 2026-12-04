@@ -5986,3 +5986,26 @@ async fn bundle_and_single() {
     let other_title = t.get("LmsCourse", other).await["title"].as_str().unwrap().to_string();
     assert!(err(t.try_act(&ivy, "LmsCourse", other, "buy", json!({})).await).to_string().contains(&other_title));
 }
+
+#[test]
+fn money_taken_late_is_not_a_payment_of_the_course() {
+    run(late_money());
+}
+
+/// Money Payments took after the payment had ended (`late`) is not the course paid: the purchase lapses unenrolled, and
+/// Learn asks no refund (Payments gives late money back itself).
+async fn late_money() {
+    let shop = shop("latemoney").await;
+    let t = &shop.t;
+    let jo = t.user("jo@latemoney.test", "Jo Pine", "Learner").await;
+    let (course, _) = priced(t, &shop.teacher, "Rust Too Late", "100", None).await;
+    let purchase = vid(&t.act(&jo, "LmsCourse", course, "buy", json!({})).await["purchase"]["id"]);
+    let pi = vid(&t.get("LmsCoursePurchase", purchase).await["payment"]);
+    // What Payments records for money that came after its payment ended.
+    t.sql("update e_payment_intent set status = 'Captured', late = true, captured_amount = 100 where tenant_id = $1 and id = $2", pi).await;
+    shop.hint(purchase, "payments.intent_captured").await;
+    assert_eq!(t.get("LmsCoursePurchase", purchase).await["status"], json!("Cancelled"), "late money is not the course paid");
+    assert_eq!(t.count("select count(*) from e_lms_enrollment where tenant_id = $1 and course = $2 and learner = $3", course, "jo@latemoney.test").await, 0);
+    shop.hint(purchase, "payments.intent_captured").await;
+    assert!(receipts_of(t).await.iter().all(|r| r.1 != "payments.payment_intent.refund"), "Payments gives late money back: Learn asks nothing");
+}

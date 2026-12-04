@@ -465,7 +465,9 @@ pub(crate) async fn follow(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> 
     let Some(pi) = purchases.iter().find_map(|p| p.5) else { return Ok(()) };
     let payment = read(k, ctx, tx, pi).await?;
     let status = s(&payment, "status").unwrap_or_default();
-    if status == "Captured" {
+    // Money taken after the payment had ended (`late`) is not a payment of the purchase: Payments gives it back itself.
+    let paid = status == "Captured" && !b(&payment, "late");
+    if paid {
         let mut late = Vec::new();
         for (purchase, course, learner, st, enrolment, _, refunded) in &purchases {
             if st == AWAITING {
@@ -504,7 +506,7 @@ pub(crate) async fn follow(k: &Kernel, ctx: &Ctx, tx: &mut Tx, source: Uuid) -> 
             )
             .await?;
         }
-    } else if ENDED.contains(&status) {
+    } else if ENDED.contains(&status) || status == "Captured" {
         let mut cancelled = false;
         for (purchase, _, _, st, _, _, _) in &purchases {
             if st == AWAITING {
