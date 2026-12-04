@@ -5,5 +5,5 @@ description: A completed course is recorded on the employee's training record in
 depends: [lms, hr]
 # HR's operations it calls through the platform's gate (src/hr.rs), at the versions it was built for.
 uses:
-  - {capability: hr.company.find_employee, version: "^0.13"}
-  - {capability: hr.employee.record_training, version: "^0.13"}
+  - {capability: hr.company.find_employee, version: "^0.14"}
+  - {capability: hr.employee.record_training, version: "^0.14"}

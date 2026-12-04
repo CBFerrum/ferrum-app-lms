@@ -259,7 +259,7 @@ mod tests {
         let linked = ferrum_meta::Catalog::from_packages(people).unwrap_or_else(|e| panic!("{e}"));
         let uses: Vec<(&str, &str)> =
             linked.package(super::hr::PACKAGE).unwrap().manifest.uses.iter().map(|u| (u.capability.as_str(), u.version.as_str())).collect();
-        assert_eq!(uses, [(super::hr::FIND_EMPLOYEE, "^0.13"), (super::hr::RECORD_TRAINING, "^0.13")]);
+        assert_eq!(uses, [(super::hr::FIND_EMPLOYEE, "^0.14"), (super::hr::RECORD_TRAINING, "^0.14")]);
         assert!(super::HR_CONNECTOR_MANIFEST.contains("packages: [lms_hr]"));
         // The connector with Forms calls Forms' operation through the gate, at the version it was built for.
         let mut surveys = ferrum_domain::packages().expect("platform packages");
